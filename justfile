@@ -22,10 +22,17 @@ check:
     git diff --check
     python3 -m unittest discover -s tests -v
 
-# Local image builds arrive in Phase 3.
+# Build all four local images with latest, date, and runtime tags.
 build-images:
-    @echo "Not implemented: image builds arrive in Phase 3." >&2
-    @exit 2
+    python3 bin/devkit-images build all
+
+# Build one image (base is built first for language images).
+build name:
+    python3 bin/devkit-images build {{ quote(name) }}
+
+# Run the Phase 3 runtime and keep-id checks and save local evidence.
+check-images:
+    python3 bin/devkit-images check
 
 # GHCR publishing arrives in Phase 9.
 push-images:

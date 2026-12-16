@@ -1,0 +1,23 @@
+ARG NODE_VERSION
+ARG BUN_VERSION
+ARG BASE_IMAGE
+FROM docker.io/library/node:${NODE_VERSION}-trixie-slim AS node
+FROM docker.io/oven/bun:${BUN_VERSION}-slim AS bun
+FROM ${BASE_IMAGE}
+ARG COREPACK_VERSION
+ARG PNPM_VERSION
+
+LABEL org.opencontainers.image.title="devkit-node"
+
+USER root
+COPY --from=node /usr/local/ /usr/local/
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN npm install --global "corepack@${COREPACK_VERSION}" \
+    && corepack enable \
+    && ln -s /usr/local/bin/bun /usr/local/bin/bunx \
+    && install -d -o dev -g dev /home/dev/.cache/corepack /home/dev/.cache/pnpm
+ENV COREPACK_HOME=/home/dev/.cache/corepack \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+USER dev
+RUN corepack install --global "pnpm@${PNPM_VERSION}" \
+    && pnpm config set --global store-dir /home/dev/.cache/pnpm

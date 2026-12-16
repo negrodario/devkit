@@ -1,0 +1,21 @@
+ARG UV_VERSION
+ARG BASE_IMAGE
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+FROM ${BASE_IMAGE}
+ARG PYTHON_VERSION
+
+LABEL org.opencontainers.image.title="devkit-python"
+
+USER root
+COPY --from=uv /uv /uvx /usr/local/bin/
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    UV_PYTHON_BIN_DIR=/usr/local/bin \
+    UV_LINK_MODE=copy \
+    UV_CACHE_DIR=/home/dev/.cache/uv \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_PREFERENCE=only-managed \
+    PATH=/opt/venv/bin:$PATH
+RUN uv python install "${PYTHON_VERSION}" --default \
+    && install -d -o dev -g dev /opt/venv /home/dev/.cache/uv \
+    && chown -R dev:dev /home/dev/.cache/uv
+USER dev

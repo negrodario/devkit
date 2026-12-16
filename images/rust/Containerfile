@@ -1,0 +1,40 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS toolchain
+ARG RUST_VERSION
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+       --default-toolchain "${RUST_VERSION}" --component clippy,rustfmt \
+    && rm /tmp/rustup-init.sh \
+    && install -d -o dev -g dev /opt/tools /opt/target /home/dev/.cargo /home/dev/.cache/sccache \
+    && chown -R dev:dev /opt/rustup /opt/cargo
+USER dev
+
+FROM toolchain AS tools
+ARG BACON_VERSION
+ARG CARGO_WATCH_VERSION
+ARG SCCACHE_VERSION
+ARG SQLX_CLI_VERSION
+# Bound compilation parallelism to avoid exhausting RAM on small builders.
+ARG CARGO_BUILD_JOBS=4
+RUN cargo install --locked --root /opt/tools bacon --version "${BACON_VERSION}"
+RUN cargo install --locked --root /opt/tools cargo-watch --version "${CARGO_WATCH_VERSION}"
+# Local disk caching only; cloud backends are not needed for development.
+RUN cargo install --locked --root /opt/tools sccache --version "${SCCACHE_VERSION}" --no-default-features
+RUN cargo install --locked --root /opt/tools sqlx-cli --version "${SQLX_CLI_VERSION}" \
+    --no-default-features --features postgres,rustls
+
+FROM toolchain
+LABEL org.opencontainers.image.title="devkit-rust"
+COPY --from=tools /opt/tools/bin/ /usr/local/bin/
+ENV CARGO_HOME=/home/dev/.cargo \
+    CARGO_TARGET_DIR=/opt/target \
+    RUSTC_WRAPPER=sccache \
+    SCCACHE_DIR=/home/dev/.cache/sccache

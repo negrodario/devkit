@@ -149,6 +149,15 @@ phase_2() {
     DETAIL="Signed, clean main matches public GitHub main; CLI on PATH; projects ignored."
 }
 
+phase_3() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-images" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -169,7 +178,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 2 )); then
+        if (( phase > 3 )); then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then

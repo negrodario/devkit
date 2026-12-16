@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""Build and verify Phase 3 images without evaluating the versions file as shell."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = "ghcr.io/negrodario"
+SOURCE = "https://github.com/negrodario/devkit"
+NAMES = ("base", "node", "python", "rust")
+
+
+def pins():
+    result = {}
+    for number, line in enumerate(
+        (ROOT / "images/versions.env").read_text().splitlines(), 1
+    ):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*=[a-zA-Z0-9._-]+", line):
+            raise ValueError(f"Invalid images/versions.env line {number}")
+        key, value = line.split("=", 1)
+        if key in result:
+            raise ValueError(f"Duplicate image pin: {key}")
+        result[key] = value
+    return result
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [ROOT / "images/versions.env", Path(__file__).resolve()]
+    paths.extend(ROOT / "images" / name / "Containerfile" for name in NAMES)
+    for path in paths:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def image(name, tag="latest"):
+    return f"{REGISTRY}/devkit-{name}:{tag}"
+
+
+def language_tag(name, versions):
+    if name == "base":
+        return versions["DEBIAN_VERSION"].removesuffix("-slim")
+    version = versions[f"{name.upper()}_VERSION"]
+    return ".".join(version.split(".")[:2]) if name == "rust" else version
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+
+def build(names, versions):
+    date = datetime.now(timezone.utc).strftime("%Y%m%d")
+    for name in names:
+        command = ["podman", "build", "--pull=missing"]
+        for key, value in versions.items():
+            command.extend(["--build-arg", f"{key}={value}"])
+        command.extend(["--build-arg", f"BASE_IMAGE={image('base')}"])
+        for key, value in (
+            ("org.opencontainers.image.source", SOURCE),
+            ("io.devkit.inputs", fingerprint()),
+            ("io.devkit.build-date", date),
+            ("org.opencontainers.image.version", language_tag(name, versions)),
+        ):
+            command.extend(["--label", f"{key}={value}"])
+        for tag in ("latest", date, language_tag(name, versions)):
+            command.extend(["--tag", image(name, tag)])
+        command.append(str(ROOT / "images" / name))
+        run(command)
+
+
+def inspect(reference):
+    return json.loads(
+        run(["podman", "image", "inspect", reference], capture_output=True).stdout
+    )[0]
+
+
+def inventory(versions):
+    """Read-only validation of image metadata and all three corresponding tags."""
+    result = {}
+    for name in NAMES:
+        data = inspect(image(name))
+        config = data["Config"]
+        labels = config.get("Labels") or {}
+        if labels.get("org.opencontainers.image.source") != SOURCE:
+            raise ValueError(f"{name}: missing source label")
+        if labels.get("io.devkit.inputs") != fingerprint():
+            raise ValueError(f"{name}: inputs changed; rebuild the images")
+        date = labels.get("io.devkit.build-date", "")
+        if not re.fullmatch(r"\d{8}", date):
+            raise ValueError(f"{name}: missing build date")
+        if config.get("User") != "dev" or config.get("WorkingDir") != "/workspace":
+            raise ValueError(f"{name}: expected USER dev and WORKDIR /workspace")
+        if config.get("Entrypoint") != ["tini", "--"]:
+            raise ValueError(f"{name}: expected tini entrypoint")
+        tags = data.get("RepoTags") or []
+        for tag in ("latest", date, language_tag(name, versions)):
+            if image(name, tag) not in tags:
+                raise ValueError(f"{name}: missing tag {tag}")
+        result[name] = data["Id"]
+    return result
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit" / "images.json"
+
+
+def runtime(name, command):
+    output = run(
+        ["podman", "run", "--rm", "--pull=never", image(name), "sh", "-ec", command],
+        capture_output=True,
+    ).stdout.strip()
+    print(f"{name}: {output}", flush=True)
+    return output
+
+
+def require_version(output, prefix, version):
+    if not re.search(rf"(?m)^{re.escape(prefix + version)}(?:[.\s]|$)", output):
+        raise ValueError(f"Expected {prefix}{version} in output:\n{output}")
+
+
+def check(versions):
+    ids = inventory(versions)
+    output = runtime(
+        "base",
+        'test "$(id -u)" = 1000; test "$(id -g)" = 1000; '
+        'test "$PWD" = /workspace; just --version; git --version; '
+        'curl --version; tini --version',
+    )
+    require_version(output, "just ", versions["JUST_VERSION"])
+    output = runtime(
+        "node",
+        'node --version; corepack --version; printf "pnpm "; pnpm --version; '
+        'printf "bun "; bun --version; '
+        'test "$COREPACK_HOME" = /home/dev/.cache/corepack; '
+        'case "$(pnpm store path)" in /home/dev/.cache/pnpm/*) ;; *) exit 1;; esac',
+    )
+    for prefix, key in (
+        ("v", "NODE_VERSION"),
+        ("", "COREPACK_VERSION"),
+        ("pnpm ", "PNPM_VERSION"),
+        ("bun ", "BUN_VERSION"),
+    ):
+        require_version(output, prefix, versions[key])
+    output = runtime(
+        "python",
+        'python --version; uv --version; uvx --version; '
+        'test "$UV_LINK_MODE" = copy; '
+        'test "$UV_CACHE_DIR" = /home/dev/.cache/uv; '
+        'test "$UV_PROJECT_ENVIRONMENT" = /opt/venv; '
+        'uv venv "$UV_PROJECT_ENVIRONMENT"; '
+        '/opt/venv/bin/python --version; test -w /home/dev/.cache/uv',
+    )
+    require_version(output, "Python ", versions["PYTHON_VERSION"])
+    require_version(output, "uv ", versions["UV_VERSION"])
+    require_version(output, "uvx ", versions["UV_VERSION"])
+    output = runtime(
+        "rust",
+        'rustc --version; cargo --version; cargo clippy --version; cargo fmt --version; '
+        'bacon --version; cargo watch --version; sccache --version; sqlx --version; '
+        'test "$CARGO_TARGET_DIR" = /opt/target; '
+        'test "$SCCACHE_DIR" = /home/dev/.cache/sccache; '
+        'printf "fn main() {}\\n" > /tmp/smoke.rs; '
+        '$RUSTC_WRAPPER rustc /tmp/smoke.rs -o /opt/target/smoke; /opt/target/smoke',
+    )
+    for prefix, key in (
+        ("rustc ", "RUST_VERSION"),
+        ("bacon ", "BACON_VERSION"),
+        ("cargo-watch ", "CARGO_WATCH_VERSION"),
+        ("sccache ", "SCCACHE_VERSION"),
+        ("sqlx-cli ", "SQLX_CLI_VERSION"),
+    ):
+        require_version(output, prefix, versions[key])
+    # A dedicated temporary directory avoids relabeling the whole /tmp/opencode.
+    with tempfile.TemporaryDirectory(prefix="devkit-owner-", dir="/tmp/opencode") as tmp:
+        run(
+            ["podman", "run", "--rm", "--pull=never", "--userns=keep-id",
+             "-v", f"{tmp}:/workspace:Z", image("base"), "touch", "/workspace/owner-test"]
+        )
+        stat = (Path(tmp) / "owner-test").stat()
+        if (stat.st_uid, stat.st_gid) != (os.getuid(), os.getgid()):
+            raise ValueError("keep-id file ownership does not match the host user")
+    # Detect concurrent retagging during a lengthy verification.
+    if inventory(versions) != ids:
+        raise ValueError("Images changed during verification; rerun check-images")
+    evidence = {
+        "inputs": fingerprint(), "images": ids, "uid": os.getuid(), "gid": os.getgid(),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+    path = receipt_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(path)
+    print("PASS: four images × three tags; runtime versions and keep-id ownership verified.")
+
+
+def verify(versions):
+    ids = inventory(versions)
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-images to record runtime/ownership checks") from error
+    expected = {
+        "inputs": fingerprint(), "images": ids, "uid": os.getuid(), "gid": os.getgid(),
+    }
+    if any(evidence.get(key) != value for key, value in expected.items()):
+        raise ValueError("Image verification is stale; run just check-images")
+    print(
+        "Four images × three tags; versions and keep-id verified "
+        f"at {evidence['checked_at']}. Signed commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    builder = commands.add_parser("build")
+    builder.add_argument("name", choices=(*NAMES, "all"))
+    commands.add_parser("check")
+    commands.add_parser("verify", help="read-only metadata and saved runtime evidence")
+    args = parser.parse_args()
+    try:
+        versions = pins()
+        if args.command == "build":
+            names = NAMES if args.name == "all" else (
+                ("base",) if args.name == "base" else ("base", args.name)
+            )
+            build(names, versions)
+        elif args.command == "check":
+            check(versions)
+        else:
+            verify(versions)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"Image check/build failed: {error}", file=sys.stderr)
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            print(error.stderr, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
