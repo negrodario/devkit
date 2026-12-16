@@ -1,0 +1,10 @@
+# Phase 5 will add questions and the shared template.
+# Fail clearly instead of rendering an empty or misleading project.
+_min_copier_version: "9.19.1"
+_subdirectory: template
+_answers_file: .copier-answers.yml
+
+implementation_pending:
+  type: str
+  default: ""
+  validator: "Scaffolding is not implemented yet; it arrives in Phase 5."

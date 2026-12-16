@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="0.0.0-dev"
+
+# Resolve the real script so ~/.local/bin/devkit works from any directory.
+SCRIPT="$(readlink -f -- "${BASH_SOURCE[0]}")"
+ROOT="$(cd -- "$(dirname -- "$SCRIPT")/.." && pwd -P)"
+REPOSITORY="negrodario/devkit"
+DETAIL=""
+
+usage() {
+    cat <<'EOF'
+Usage: devkit <command>
+
+  doctor      Check all implemented phase gates (read-only)
+  version     Print the development version
+  help        Show this help
+
+  new, open, list, rm
+              Reserved for Phase 5; not implemented yet
+
+Doctor reports PASS, FAIL, or TODO for Phases 0–11.
+It exits 1 while any implemented gate fails; future TODO gates do not fail it.
+It does not install tools, trust configs, authenticate, or modify projects.
+EOF
+}
+
+fail() {
+    DETAIL="$1"
+    return 1
+}
+
+have() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+phase_0() {
+    local baseline="/tmp/opencode/devkit-baseline"
+    local name
+    for name in inventory.txt gh-auth.txt linger.txt zshrc.before chezmoi-head.txt; do
+        if [[ ! -s "$baseline/$name" ]]; then
+            fail "Missing pre-change baseline: $baseline/$name (cannot reconstruct retrospectively)."
+            return 1
+        fi
+    done
+    if ! loginctl show-user "$USER" -p Linger --value 2>/dev/null | grep -qx yes; then
+        fail "User linger is not enabled, or loginctl is unavailable."
+        return 1
+    fi
+    DETAIL="Saved baseline present; user linger enabled. Historical pnpm failure requires the Phase 0 record."
+}
+
+phase_1() {
+    local tool output
+    for tool in just mise copier pre-commit uv pnpm corepack node gh zsh; do
+        if ! have "$tool"; then
+            fail "Missing host tool on PATH: $tool"
+            return 1
+        fi
+    done
+    if ! output="$(cd "$HOME" && zsh -ic '
+        eval "$(mise hook-env --force --shell zsh)" || exit
+        [[ "$(node --version)" == v26.* ]] || exit 1
+        [[ "$(node -p process.execPath)" == "$NVM_DIR"/versions/node/*/bin/node ]] || exit 1
+        mise_shims="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims"
+        for tool in corepack pnpm; do
+            resolved="$(command -v "$tool")"
+            [[ "$resolved" == "$NVM_DIR"/versions/node/*/bin/"$tool" ||
+               "$resolved" == "$mise_shims/$tool" ]] || exit 1
+        done
+        corepack --version >/dev/null || exit
+        pnpm --version >/dev/null || exit
+        mise doctor
+    ' 2>&1)"; then
+        fail "Host shell/pnpm/mise check failed; run mise doctor in a fresh terminal."
+        return 1
+    fi
+    if [[ "$output" != *"activated: yes"* ]]; then
+        fail "mise is not activated in an interactive zsh."
+        return 1
+    fi
+    if ! output="$(gh api user -i 2>/dev/null)"; then
+        fail "Cannot verify GitHub token scopes; check gh auth status."
+        return 1
+    fi
+    output="$(printf '%s\n' "$output" | grep -i '^x-oauth-scopes:' || true)"
+    if [[ "$output" != *write:packages* || "$output" != *workflow* ]]; then
+        fail "Cannot verify write:packages/workflow scopes; check gh auth status (OAuth token expected)."
+        return 1
+    fi
+    if ! grep -q '^\- \[x\] mise switches Node 24' "$ROOT/docs/chezmoi.md"; then
+        fail "Interactive Node 24/Python 3.14 → Node 26 verification not recorded."
+        return 1
+    fi
+    local dotfiles="$HOME/.local/share/chezmoi"
+    if ! git -C "$dotfiles" verify-commit HEAD >/dev/null 2>&1; then
+        fail "Dotfiles HEAD has no verifiable signature."
+        return 1
+    fi
+    if [[ -n "$(git -C "$dotfiles" status --porcelain)" ]] ||
+        [[ "$(git -C "$dotfiles" rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null)" != $'0\t0' ]]; then
+        fail "Dotfiles are dirty or do not match the local upstream tracking ref."
+        return 1
+    fi
+    DETAIL="Host tools, interactive mise/nvm, pnpm, scopes and signed dotfiles checked; directory-switch test recorded."
+}
+
+phase_2() {
+    local tracked_head branch remote_head public_info
+    if ! [[ -e "$HOME/.local/bin/devkit" && "$HOME/.local/bin/devkit" -ef "$SCRIPT" ]]; then
+        fail "Create ~/.local/bin/devkit pointing to $ROOT/bin/devkit."
+        return 1
+    fi
+    if ! have devkit || [[ "$(readlink -f -- "$(command -v devkit)")" != "$SCRIPT" ]]; then
+        fail "This devkit is not first on PATH."
+        return 1
+    fi
+    if ! git -C "$ROOT" check-ignore -q -- projects/.devkit-ignore-check; then
+        fail "projects/ is not gitignored."
+        return 1
+    fi
+    branch="$(git -C "$ROOT" branch --show-current)"
+    if [[ "$branch" != main ]]; then
+        fail "Expected branch main, found $branch."
+        return 1
+    fi
+    if ! tracked_head="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null)"; then
+        fail "The signed first commit has not been created."
+        return 1
+    fi
+    if ! git -C "$ROOT" verify-commit HEAD >/dev/null 2>&1; then
+        fail "HEAD does not have a verifiable signature."
+        return 1
+    fi
+    if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+        fail "Factory working tree has uncommitted changes."
+        return 1
+    fi
+    if ! public_info="$(gh repo view "$REPOSITORY" --json visibility,defaultBranchRef \
+        --jq '[.visibility, .defaultBranchRef.name] | @tsv' 2>/dev/null)" ||
+        [[ "$public_info" != $'PUBLIC\tmain' ]]; then
+        fail "Cannot verify public $REPOSITORY with default branch main."
+        return 1
+    fi
+    if ! remote_head="$(gh api "repos/$REPOSITORY/commits/main" --jq .sha 2>/dev/null)" ||
+        [[ "$remote_head" != "$tracked_head" ]]; then
+        fail "GitHub main does not match local HEAD, or GitHub is unreachable."
+        return 1
+    fi
+    DETAIL="Signed, clean main matches public GitHub main; CLI on PATH; projects ignored."
+}
+
+doctor() {
+    local phase status label failed=0
+    local -a labels=(
+        "Pre-flight baseline"
+        "Host bootstrap"
+        "Devkit repo skeleton"
+        "Base images"
+        "Quadlet + Postgres pod"
+        "Copier framework + CLI"
+        "Template: react-django"
+        "Template: next-node"
+        "Template: react-rust"
+        "Scaffold image, GHCR, CI"
+        "Docs + editor integration"
+        "Acceptance + cleanup"
+    )
+    printf 'Devkit %s — %s\n\n' "$VERSION" "$ROOT"
+    for phase in "${!labels[@]}"; do
+        label="${labels[$phase]}"
+        DETAIL=""
+        if (( phase > 2 )); then
+            status="TODO"
+            DETAIL="Not implemented."
+        elif "phase_$phase"; then
+            status="PASS"
+        else
+            status="FAIL"
+            failed=1
+        fi
+        printf '%2d  %-4s  %s\n    %s\n' "$phase" "$status" "$label" "$DETAIL"
+    done
+    printf '\nPhase 1 allows apt Node/Corepack behind nvm; no packages are removed.\n'
+    return "$failed"
+}
+
+main() {
+    local command="${1:-help}"
+    if (( $# > 1 )); then
+        printf 'Unexpected arguments. Run devkit help.\n' >&2
+        return 2
+    fi
+    case "$command" in
+        help | --help | -h) usage ;;
+        version | --version | -V) printf 'devkit %s\n' "$VERSION" ;;
+        doctor) doctor ;;
+        new | open | list | rm)
+            printf 'devkit %s is not implemented; it arrives in Phase 5.\n' "$command" >&2
+            return 2
+            ;;
+        *)
+            printf 'Unknown command: %s. Run devkit help.\n' "$command" >&2
+            return 2
+            ;;
+    esac
+}
+
+main "$@"

@@ -1,0 +1,10 @@
+/projects/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.local
+/tmp/
+__pycache__/
+*.py[cod]
+.venv/
