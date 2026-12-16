@@ -14,6 +14,7 @@ usage() {
 Usage: devkit <command>
 
   doctor      Check all implemented phase gates (read-only)
+  baseline    Capture the approved private post-bootstrap baseline once
   version     Print the development version
   help        Show this help
 
@@ -36,19 +37,16 @@ have() {
 }
 
 phase_0() {
-    local baseline="/tmp/opencode/devkit-baseline"
-    local name
-    for name in inventory.txt gh-auth.txt linger.txt zshrc.before chezmoi-head.txt; do
-        if [[ ! -s "$baseline/$name" ]]; then
-            fail "Missing pre-change baseline: $baseline/$name (cannot reconstruct retrospectively)."
-            return 1
-        fi
-    done
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-baseline" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
     if ! loginctl show-user "$USER" -p Linger --value 2>/dev/null | grep -qx yes; then
         fail "User linger is not enabled, or loginctl is unavailable."
         return 1
     fi
-    DETAIL="Saved baseline present; user linger enabled. Historical pnpm failure requires the Phase 0 record."
+    DETAIL="$output Current user linger enabled."
 }
 
 phase_1() {
@@ -196,6 +194,7 @@ main() {
         help | --help | -h) usage ;;
         version | --version | -V) printf 'devkit %s\n' "$VERSION" ;;
         doctor) doctor ;;
+        baseline) python3 "$ROOT/bin/devkit-baseline" capture ;;
         new | open | list | rm)
             printf 'devkit %s is not implemented; it arrives in Phase 5.\n' "$command" >&2
             return 2

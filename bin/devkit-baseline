@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Capture/verify a private, explicitly post-bootstrap host baseline."""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = (
+    "inventory.json",
+    "github.json",
+    "linger.txt",
+    "podman.json",
+    "apt.txt",
+    "dotfiles-head.txt",
+    "dotfiles-status.txt",
+    "factory-head.txt",
+    "zshrc.current",
+)
+TOOLS = {
+    "just": ["--version"],
+    "mise": ["--version"],
+    "copier": ["--version"],
+    "pre-commit": ["--version"],
+    "uv": ["--version"],
+    "node": ["--version"],
+    "python3": ["--version"],
+    "corepack": ["--version"],
+    "pnpm": ["--version"],
+    "bun": ["--version"],
+    "cargo": ["--version"],
+    "rustc": ["--version"],
+    "podman": ["--version"],
+    "gh": ["--version"],
+    "chezmoi": ["--version"],
+    "direnv": ["--version"],
+    "gitleaks": ["version"],
+}
+
+
+def baseline_path():
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    if not Path(state).is_absolute():
+        raise ValueError("XDG_STATE_HOME must be absolute")
+    return Path(state) / "devkit/baseline"
+
+
+def run(*args, cwd=None):
+    result = subprocess.run(
+        args,
+        cwd=cwd or Path.home(),
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode:
+        # Do not expose command output that might contain private diagnostics.
+        raise ValueError(f"Required check failed: {args[0]}")
+    return result.stdout.strip()
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def require_approval():
+    decision = ROOT / "docs/baseline.md"
+    if "Decision: approved-post-bootstrap-baseline" not in decision.read_text():
+        raise ValueError("Missing recorded approval for the replacement baseline")
+
+
+def capture():
+    require_approval()
+    destination = baseline_path()
+    if destination.exists() or destination.is_symlink():
+        raise ValueError(f"Refusing to overwrite existing baseline: {destination}")
+
+    # Gather everything first; failures must not leave a seemingly valid snapshot.
+    inventory = {}
+    for tool, args in TOOLS.items():
+        executable = shutil.which(tool)
+        if not executable:
+            raise ValueError(f"Missing inventory tool: {tool}")
+        inventory[tool] = {
+            "path": executable,
+            "version": run(executable, *args).splitlines()[0],
+        }
+    headers = run("gh", "api", "user", "-i")
+    scopes = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in headers.splitlines()
+            if line.lower().startswith("x-oauth-scopes:")
+        ),
+        "",
+    )
+    scope_names = sorted(scope.strip() for scope in scopes.split(",") if scope.strip())
+    if not {"write:packages", "workflow"}.issubset(scope_names):
+        raise ValueError("Required GitHub OAuth scopes could not be verified")
+    github = {"login": run("gh", "api", "user", "--jq", ".login"), "scopes": scope_names}
+    linger = run("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value")
+    if linger != "yes":
+        raise ValueError("User linger must be enabled")
+    podman = json.loads(
+        run(
+            "podman",
+            "info",
+            "--format",
+            '{"rootless":{{.Host.Security.Rootless}},'
+            '"driver":"{{.Store.GraphDriverName}}",'
+            '"runtime":"{{.Host.OCIRuntime.Name}}"}',
+        )
+    )
+    if podman["rootless"] is not True:
+        raise ValueError("Podman is not rootless")
+    dotfiles = Path.home() / ".local/share/chezmoi"
+    dotfiles_status = run("git", "-C", str(dotfiles), "status", "--porcelain")
+    if dotfiles_status:
+        raise ValueError("Dotfiles source tree must be clean")
+    payload = {
+        "inventory.json": json.dumps(inventory, indent=2) + "\n",
+        "github.json": json.dumps(github, indent=2) + "\n",
+        "linger.txt": linger + "\n",
+        "podman.json": json.dumps(podman, indent=2) + "\n",
+        "apt.txt": run(
+            "dpkg-query", "-W", "-f=${Package} ${Version} ${Status}\\n",
+            "node-corepack", "nodejs"
+        ) + "\n",
+        "dotfiles-head.txt": run("git", "-C", str(dotfiles), "rev-parse", "HEAD") + "\n",
+        "dotfiles-status.txt": "clean\n",
+        "factory-head.txt": run("git", "-C", str(ROOT), "rev-parse", "HEAD") + "\n",
+        "zshrc.current": (Path.home() / ".zshrc").read_text(),
+    }
+    old_umask = os.umask(0o077)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        destination.mkdir(mode=0o700)
+        for name, text in payload.items():
+            (destination / name).write_text(text)
+        manifest = {
+            "schema": 1,
+            "kind": "post-bootstrap",
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "approval": "docs/baseline.md",
+            "historical_prechange_snapshot": False,
+            "sha256": {name: sha256(destination / name) for name in FILES},
+        }
+        # Written last: an interrupted capture cannot pass verification.
+        (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    finally:
+        os.umask(old_umask)
+    print(f"Captured private post-bootstrap baseline: {destination}")
+    print("Original pre-change snapshot remains unavailable; see docs/baseline.md.")
+
+
+def verify():
+    require_approval()
+    destination = baseline_path()
+    if destination.is_symlink() or destination.stat().st_mode & 0o077:
+        raise ValueError("Baseline directory must be private and not a symlink")
+    manifest_path = destination / "manifest.json"
+    if manifest_path.is_symlink() or manifest_path.stat().st_mode & 0o077:
+        raise ValueError("Baseline manifest must be private and not a symlink")
+    manifest = json.loads(manifest_path.read_text())
+    if (
+        manifest.get("schema") != 1
+        or manifest.get("kind") != "post-bootstrap"
+        or manifest.get("historical_prechange_snapshot") is not False
+        or manifest.get("approval") != "docs/baseline.md"
+    ):
+        raise ValueError("Invalid baseline provenance")
+    captured_at = datetime.fromisoformat(manifest["captured_at"])
+    if captured_at.tzinfo is None or captured_at > datetime.now(timezone.utc):
+        raise ValueError("Invalid baseline capture date")
+    if set(manifest["sha256"]) != set(FILES):
+        raise ValueError("Incomplete baseline manifest")
+    for name in FILES:
+        path = destination / name
+        if path.is_symlink() or path.stat().st_mode & 0o077:
+            raise ValueError(f"Baseline file must be private and not a symlink: {name}")
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty baseline file: {name}")
+        if sha256(path) != manifest["sha256"][name]:
+            raise ValueError(f"Baseline integrity check failed: {name}")
+    if (destination / "linger.txt").read_text().strip() != "yes":
+        raise ValueError("Captured linger check did not pass")
+    if json.loads((destination / "podman.json").read_text()).get("rootless") is not True:
+        raise ValueError("Captured rootless Podman check did not pass")
+    print("Approved post-bootstrap replacement verified; original pre-change snapshot was missed.")
+
+
+def main():
+    try:
+        if sys.argv[1:] == ["capture"]:
+            capture()
+        elif sys.argv[1:] == ["verify"]:
+            verify()
+        else:
+            print("Usage: devkit-baseline capture|verify", file=sys.stderr)
+            return 2
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        print(f"Baseline check failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

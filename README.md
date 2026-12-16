@@ -52,6 +52,7 @@ The script resolves its symlink and can run from any directory.
 | Command | Status |
 | --- | --- |
 | `devkit doctor` / `just doctor` | Read-only phase gate checks |
+| `devkit baseline` | One-time private post-bootstrap baseline capture |
 | `devkit version` | Development version |
 | `just check` / `just test` / `just fmt` | Skeleton checks/tests/justfile formatting |
 | `just build-images` | Placeholder; Phase 3 |
@@ -69,9 +70,10 @@ It never installs tools, creates resources, deletes files, or initiates login.
 GitHub checks require existing authentication and network access; unavailable
 checks fail with an explanation.
 
-- **Phase 0:** no original pre-change snapshot was saved. Doctor reports FAIL
-  until the baseline requirement is explicitly resolved. Do not fabricate
-  before-state files using the already-bootstrapped host.
+- **Phase 0:** the original pre-change snapshot was missed. The user approved
+  a dated, private post-bootstrap replacement; see [the decision](docs/baseline.md).
+  Capture it once with `devkit baseline`. Doctor verifies the manifest and
+  file hashes and labels PASS as a replacement, not historical evidence.
 - **Phase 1:** tools, nvm-first pnpm, activated mise, GitHub scopes, and signed,
   clean dotfiles synchronized with the local tracking ref. The interactive
   Node 24/Python 3.14 → Node 26 test is recorded in `docs/chezmoi.md`; doctor
@@ -79,9 +81,10 @@ checks fail with an explanation.
 - **Phase 2:** CLI symlink/PATH, ignored projects, signed clean main, public
   `negrodario/devkit` defaulting to main, and GitHub main matching local HEAD.
 
-The missing Phase 0 snapshot means the PDF's “0, 1, 2 all PASS” checkpoint
-cannot honestly be met yet. Current checks do not establish a historical
-baseline. Future phases will add their own checks.
+The revised Phase 0 gate explicitly accepts this post-bootstrap snapshot; it
+does not claim the PDF's original historical checks were performed. Baseline
+files live outside the repository in persistent private local state, not `/tmp`.
+Future phases will add their own checks.
 
 ## Layout
 
