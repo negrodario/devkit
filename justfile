@@ -43,7 +43,10 @@ push-images:
     @echo "Not implemented: image publishing arrives in Phase 9." >&2
     @exit 2
 
-# Template rendering arrives in Phase 5; the full matrix arrives in Phase 9.
+# Render all seven question variants and validate the PostgreSQL-only skeletons.
 test-templates:
-    @echo "Not implemented: template rendering arrives in Phase 5." >&2
-    @exit 2
+    python3 bin/devkit-skeletons render
+
+# Check two fresh disposable skeletons; hands over their removal afterward.
+check-skeletons first second:
+    python3 bin/devkit-skeletons check {{ quote(first) }} {{ quote(second) }}

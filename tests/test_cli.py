@@ -46,12 +46,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("Unexpected arguments", result.stderr)
 
-    def test_unimplemented_commands_fail(self):
-        for command in ("new", "open", "list", "rm"):
+    def test_project_commands_validate_arguments(self):
+        for command in ("new", "open", "rm"):
             with self.subTest(command=command):
                 result = self.run_cli(command)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("not implemented", result.stderr)
+                self.assertIn("required", result.stderr)
+        result = self.run_cli("list", "--unexpected")
+        self.assertEqual(result.returncode, 2)
 
     def test_symlink_from_unrelated_directory(self):
         with tempfile.TemporaryDirectory(

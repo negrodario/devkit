@@ -18,8 +18,13 @@ Usage: devkit <command>
   version     Print the development version
   help        Show this help
 
-  new, open, list, rm
-              Reserved for Phase 5; not implemented yet
+  new <stack> <name> [--backend axum|actix] [--runtime node|bun]
+                    [--orm drizzle|prisma] [--public] [--no-github] [--local]
+              Create a PostgreSQL-only project skeleton; hand over commit/GitHub
+  open <name> Open kitty tabs for nvim, opencode, logs and shell
+  list        List projects, reserved ports and pod state
+  rm <name> [--volumes]
+              Confirm before deleting a local project (never its GitHub repo)
 
 Doctor reports PASS, FAIL, or TODO for Phases 0–11.
 It exits 1 while any implemented gate fails; future TODO gates do not fail it.
@@ -167,6 +172,15 @@ phase_4() {
     DETAIL="$output"
 }
 
+phase_5() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-skeletons" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -187,7 +201,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 4 )); then
+        if (( phase > 5 )); then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then
@@ -204,6 +218,12 @@ doctor() {
 
 main() {
     local command="${1:-help}"
+    case "$command" in
+        new | open | list | rm)
+            python3 "$ROOT/bin/devkit-projects" "$@"
+            return
+            ;;
+    esac
     if (( $# > 1 )); then
         printf 'Unexpected arguments. Run devkit help.\n' >&2
         return 2
@@ -213,10 +233,6 @@ main() {
         version | --version | -V) printf 'devkit %s\n' "$VERSION" ;;
         doctor) doctor ;;
         baseline) python3 "$ROOT/bin/devkit-baseline" capture ;;
-        new | open | list | rm)
-            printf 'devkit %s is not implemented; it arrives in Phase 5.\n' "$command" >&2
-            return 2
-            ;;
         *)
             printf 'Unknown command: %s. Run devkit help.\n' "$command" >&2
             return 2

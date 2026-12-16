@@ -1,0 +1,18 @@
+# {{ project_name }}
+
+Stack: {{ stack }}. This is a Phase 5, PostgreSQL-only skeleton.
+Application code, migrations, and stack-specific lint/test commands arrive in
+Phases 6–8. Do not claim the application is implemented.
+
+- Use `just` for project operations; run `just --list` for available recipes.
+- Never read, print, stage, or edit `.env`. Configuration examples go in
+  `.env.example`; the CLI creates private credentials during scaffolding.
+- Ports come from `.copier-answers.yml`: web={{ port_base }},
+  API={{ port_base + 1 }}, host database={{ port_base + 2 }}.
+- Use `just up`, `just down`, `just logs`, `just db-shell`, `just db-check`.
+- Keep `UserNS=keep-id` on the pod, not on its individual containers.
+- The DB is reachable at localhost:5432 inside the pod; use the published port
+  on the host. PostgreSQL 18 data mounts at `/var/lib/postgresql`.
+- Host tools come from mise; do not replace the global nvm or editor setup.
+- Preserve the global gitleaks → project pre-commit ordering.
+- Signed commits and GitHub repository creation are user handover steps.

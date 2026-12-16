@@ -1,0 +1,38 @@
+# {{ project_name }}
+
+**Phase 5 skeleton — {{ stack }}.** Only PostgreSQL is operational. Application
+code and stack-specific checks arrive in Phases 6–8.
+
+{% if stack == 'react-rust' -%}
+Backend choice: {{ backend_framework }}.
+{% elif stack == 'next-node' -%}
+Runtime: {{ js_runtime }}. ORM: {{ orm }}.
+{% endif %}
+
+```sh
+just up
+just db-check
+just db-shell
+just down
+```
+
+Ports reserved for this project: web {{ port_base }}, API {{ port_base + 1 }},
+database {{ port_base + 2 }} (IPv4 loopback only). Future app containers share the
+pod and reach PostgreSQL on localhost:5432.
+
+`devkit new` installs mise tools, allows the generated direnv file, initializes
+Git, and installs a project hook that invokes the existing global gitleaks hook
+before pre-commit. It never creates a commit or a GitHub repository for you.
+
+Keep `.env` private and ignored. The CLI creates it with a random password;
+`.env.example` contains placeholders only. Direct Copier users must create a
+private `.env` and initialize Git/hooks themselves before starting the DB.
+
+Quadlet units are copied under
+`${XDG_CONFIG_HOME:-~/.config}/containers/systemd/dk-{{ project_name }}/`.
+No units start automatically at login. `just down` preserves DB data.
+`devkit rm {{ project_name }} --volumes` asks before deleting the local project,
+its units, and DB data; it never deletes a GitHub repository.
+
+During factory development, update from the local Copier source recorded in
+`.copier-answers.yml`. A public versioned template is planned for Phase 9.

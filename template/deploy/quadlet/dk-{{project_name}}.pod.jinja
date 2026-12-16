@@ -1,0 +1,7 @@
+[Unit]
+Description={{ project_name }} development pod
+
+[Pod]
+PodName=dk-{{ project_name }}
+UserNS=keep-id
+PublishPort=127.0.0.1:{{ port_base + 2 }}:5432

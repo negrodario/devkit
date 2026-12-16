@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Phase 5 render matrix, live checkpoint, and read-only evidence verification."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+loader = SourceFileLoader("devkit_projects", str(ROOT / "bin/devkit-projects"))
+spec = spec_from_loader(loader.name, loader)
+projects = module_from_spec(spec)
+loader.exec_module(projects)
+CHECKS = (
+    "render_matrix", "distinct_ports", "ignored_private_env", "mise_direnv",
+    "global_gitleaks", "project_precommit", "healthy_pods",
+)
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [ROOT / "copier.yml", ROOT / "bin/devkit-projects", Path(__file__).resolve()]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit/skeletons.json"
+
+
+def run(command, *, cwd=ROOT, allowed=(0,)):
+    result = subprocess.run(
+        command, cwd=cwd, capture_output=True, text=True, timeout=180
+    )
+    if result.returncode not in allowed:
+        raise RuntimeError(f"Failed: {command[0]}\n{result.stdout}{result.stderr}")
+    return result
+
+
+def render_matrix():
+    variants = [
+        ("react-django", {}),
+        *[
+            ("next-node", {"js_runtime": runtime, "orm": orm})
+            for runtime in ("node", "bun") for orm in ("drizzle", "prisma")
+        ],
+        *[
+            ("react-rust", {"backend_framework": backend}) for backend in ("axum", "actix")
+        ],
+    ]
+    with tempfile.TemporaryDirectory(prefix="devkit-render-", dir="/tmp/opencode") as tmp:
+        for index, (stack, options) in enumerate(variants):
+            path = Path(tmp) / f"render-{index}"
+            run(projects.render_command(path, stack, path.name, 29990, options))
+            data = projects.answers(path)
+            if data["stack"] != stack or data["port_base"] != 29990:
+                raise ValueError("Rendered answers do not match inputs")
+            saved = (path / ".copier-answers.yml").read_text()
+            for key in ("node_version:", "python_version:", "rust_version:", "postgres_version:"):
+                if key not in saved:
+                    raise ValueError(f"Missing hidden runtime pin: {key}")
+            if not (path / ".env.example").is_file() or (path / ".env").exists():
+                raise ValueError("Copier must render only the environment example")
+            expected = "app" if stack == "next-node" else "backend"
+            if not (path / expected).is_dir():
+                raise ValueError("Wrong stack-specific directory layout")
+            if (path / "frontend").exists() != (stack != "next-node"):
+                raise ValueError("Wrong conditional frontend layout")
+            run(["just", "--fmt", "--check", "--unstable"], cwd=path)
+            run(["git", "init", "-q", "-b", "main"], cwd=path)
+            run(["git", "add", "-A"], cwd=path)
+            run(["pre-commit", "run", "--all-files"], cwd=path)
+            env = dict(os.environ, QUADLET_UNIT_DIRS=str(path / "deploy/quadlet"))
+            generated = subprocess.run(
+                ["/usr/libexec/podman/quadlet", "-dryrun", "-user"], env=env,
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            if f"---dk-{path.name}-db.service---" not in generated.stdout + generated.stderr:
+                raise ValueError("Rendered Quadlet failed to generate")
+            print(f"PASS render: {stack} {options}", flush=True)
+        path = Path(tmp) / "pretend"
+        command = projects.render_command(path, "react-rust", "pretend", 29990, {})
+        command.insert(2, "--pretend")
+        run(command)
+        if path.exists():
+            raise ValueError("Copier pretend mode unexpectedly wrote files")
+    return len(variants)
+
+
+def hook_checks(path):
+    for filename, content, expected in (
+        (
+            "devkit-gate-leak.txt",
+            "AWS_ACCESS_KEY_ID=" + "AKIA" + "ABCDEFGHIJKLMNOP" + "\n",
+            "gitleaks blocked",
+        ),
+        ("devkit-gate-whitespace.txt", "nonsecret trailing whitespace   \n", "trailing whitespace"),
+    ):
+        target = path / filename
+        with target.open("x") as handle:
+            handle.write(content)
+        try:
+            run(["git", "add", "--", filename], cwd=path)
+            result = run(["git", "hook", "run", "pre-commit"], cwd=path, allowed=(1,))
+            combined = (result.stdout + result.stderr).lower()
+            if expected not in combined:
+                raise ValueError(f"Expected hook did not block {filename}")
+        finally:
+            run(["git", "rm", "--cached", "-f", "--", filename], cwd=path)
+            target.unlink()
+
+
+def check(names):
+    if len(set(names)) != 2:
+        raise ValueError("Provide two distinct disposable skeleton project names")
+    paths = [projects.project(name) for name in names]
+    data = [projects.answers(path) for path in paths]
+    for path in paths:
+        if run(["git", "ls-files"], cwd=path).stdout.strip():
+            raise ValueError("Use fresh, uncommitted disposable skeletons with no index entries")
+    render_matrix()
+    if data[0]["port_base"] == data[1]["port_base"]:
+        raise ValueError("Port allocator returned duplicate blocks")
+    for path in paths:
+        env = path / ".env"
+        if not env.is_file() or env.is_symlink() or env.stat().st_mode & 0o777 != 0o600:
+            raise ValueError("Expected a private regular .env (mode 0600)")
+        run(["git", "check-ignore", "-q", ".env"], cwd=path)
+        output = run(
+            ["direnv", "exec", ".", "mise", "exec", "--", "node", "--version"], cwd=path
+        ).stdout.strip()
+        if not output.startswith("v24."):
+            raise ValueError("mise/direnv did not select Node 24")
+        output = run(["mise", "exec", "--", "python", "--version"], cwd=path).stdout.strip()
+        if not output.startswith("Python 3.14."):
+            raise ValueError("mise did not select Python 3.14")
+    hook_checks(paths[0])
+    started = []
+    try:
+        for path in paths:
+            started.append(path)
+            run(["just", "up"], cwd=path)
+            run(["systemctl", "--user", "is-active", f"dk-{path.name}-pod", f"dk-{path.name}-db"])
+            run(["podman", "healthcheck", "run", f"dk-{path.name}-db"])
+            if run(["just", "db-check"], cwd=path).stdout.strip() != "1":
+                raise ValueError("Skeleton database query failed")
+    finally:
+        for path in reversed(started):
+            run(["just", "down"], cwd=path)
+    evidence = {
+        "inputs": fingerprint(), "uid": os.getuid(), "gid": os.getgid(),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "checks": {key: True for key in CHECKS}, "projects": names,
+    }
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+    print("PASS: renders, allocation, private env, mise/direnv, both hooks, healthy DB pods.")
+    print("YOU — remove the stopped disposable skeletons to complete the cleanup gate:")
+    for name in names:
+        print(f"  devkit rm {name} --volumes")
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-skeletons FIRST SECOND after creating two disposable skeletons") from error
+    if not isinstance(evidence, dict):
+        raise ValueError("Invalid Phase 5 evidence")
+    for key, expected in (
+        ("inputs", fingerprint()), ("uid", os.getuid()), ("gid", os.getgid()),
+        ("checks", {key: True for key in CHECKS}),
+    ):
+        if evidence.get(key) != expected:
+            raise ValueError("Phase 5 evidence is stale or incomplete; rerun the checkpoint")
+    names = evidence.get("projects", [])
+    if len(names) != 2 or len(set(names)) != 2:
+        raise ValueError("Invalid checkpoint project list")
+    for name in names:
+        path = projects.project(name)
+        if path.exists() or projects.units_path(name).exists():
+            raise ValueError(f"Finish cleanup with devkit rm {name} --volumes")
+        for kind, resource in (
+            ("pod", f"dk-{name}"), ("volume", f"dk-{name}-pgdata"),
+            ("container", f"dk-{name}-db"), ("container", f"dk-{name}-infra"),
+        ):
+            result = run(["podman", kind, "exists", resource], allowed=(0, 1))
+            if result.returncode == 0:
+                raise ValueError(f"Checkpoint {kind} remains: {resource}")
+    print(
+        f"Skeleton checkpoint verified at {evidence['checked_at']}; "
+        "renders, ports, env, mise/direnv, hooks, DB and cleanup checked."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("render")
+    live = commands.add_parser("check")
+    live.add_argument("first")
+    live.add_argument("second")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "render":
+            render_matrix()
+        elif args.command == "check":
+            check([args.first, args.second])
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"Phase 5 failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

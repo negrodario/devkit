@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Project lifecycle commands for the Phase 5 PostgreSQL-only skeleton."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STACKS = ("react-django", "next-node", "react-rust")
+NAME = re.compile(r"[a-z][a-z0-9-]{1,30}")
+HOOK = """#!/usr/bin/env bash
+# devkit: global gitleaks first, then this project's pre-commit environment.
+set -euo pipefail
+global_hooks="$(git config --global --path --get core.hooksPath || true)"
+if [[ -n "$global_hooks" && -x "$global_hooks/pre-commit" ]]; then
+    # -c is inherited by the global hook: its git-path resolves to itself,
+    # avoiding recursion through this project's local hooksPath override.
+    git -c core.hooksPath="$global_hooks" hook run pre-commit
+else
+    gitleaks protect --staged --no-banner --redact
+fi
+exec pre-commit run --hook-stage pre-commit
+"""
+
+
+def run(command, *, cwd=None, capture=False, allowed=(0,), **kwargs):
+    result = subprocess.run(
+        command, cwd=cwd, text=True, capture_output=capture, **kwargs
+    )
+    if result.returncode not in allowed:
+        detail = (result.stderr or result.stdout or "").strip() if capture else ""
+        raise RuntimeError(f"Command failed: {shlex.join(command)}\n{detail}")
+    return result
+
+
+def projects_root():
+    path = ROOT / "projects"
+    if path.is_symlink():
+        raise ValueError("projects/ must not be a symlink")
+    return path
+
+
+def validate_name(name):
+    if not NAME.fullmatch(name):
+        raise ValueError("Name must be 2–31 lowercase letters/digits/dashes, starting with a letter")
+    return name
+
+
+def project(name):
+    path = projects_root() / validate_name(name)
+    if path.is_symlink():
+        raise ValueError("Refusing a symlinked project directory")
+    return path
+
+
+@contextmanager
+def project_lock():
+    directory = projects_root()
+    directory.mkdir(exist_ok=True)
+    lock_path = directory / ".devkit.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def answers(path):
+    """Read only the CLI's simple scalars, not arbitrary YAML or project secrets."""
+    if not path.is_dir() or path.is_symlink():
+        raise ValueError(f"Not a regular project directory: {path}")
+    source = path / ".copier-answers.yml"
+    if source.is_symlink():
+        raise ValueError(f"Refusing symlinked answers: {source}")
+    values = {}
+    for line in source.read_text().splitlines():
+        match = re.fullmatch(r"(project_name|stack|port_base):\s*(.*?)\s*", line)
+        if not match:
+            continue
+        key, value = match.groups()
+        if key in values:
+            raise ValueError(f"Duplicate {key} in {source}")
+        if value.startswith('"'):
+            value = json.loads(value)
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1].replace("''", "'")
+        else:
+            value = value.split(" #", 1)[0].rstrip()
+        values[key] = value
+    if values.get("project_name") != path.name or values.get("stack") not in STACKS:
+        raise ValueError(f"Unexpected project name/stack in {source}")
+    base = int(values["port_base"])
+    if not 20000 <= base <= 60990 or base % 10:
+        raise ValueError(f"Invalid port_base in {source}")
+    values["port_base"] = base
+    return values
+
+
+def all_projects():
+    directory = projects_root()
+    if not directory.exists():
+        return []
+    result = []
+    for path in sorted(directory.iterdir()):
+        if path.name.startswith(".") or not path.is_dir():
+            continue
+        # Unknown directories must not silently free reserved port blocks.
+        result.append((path, answers(path)))
+    return result
+
+
+def listening_ports():
+    output = run(["ss", "-ltnH"], capture=True).stdout
+    ports = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            raise ValueError("Cannot parse ss listening-socket output")
+        port = fields[3].rsplit(":", 1)[-1]
+        if port.isdigit():
+            ports.add(int(port))
+    return ports
+
+
+def allocate_port():
+    reserved = {data["port_base"] for _, data in all_projects()}
+    listening = listening_ports()
+    for base in range(20000, 61000, 10):
+        if base not in reserved and not listening.intersection(range(base, base + 10)):
+            return base
+    raise ValueError("No free devkit port blocks")
+
+
+def render_command(destination, stack, name, base, options):
+    command = [
+        "copier", "copy", "--defaults", "--skip-tasks", "--vcs-ref=HEAD",
+        str(ROOT), str(destination),
+    ]
+    data = {"stack": stack, "project_name": name, "port_base": base, **options}
+    for key, value in data.items():
+        command.extend(["-d", f"{key}={value}"])
+    # Safe mode is the default. Copier 9 has no --trust=false flag.
+    return command
+
+
+def install_hook(path):
+    hooks = path / ".git/hooks"
+    hooks.mkdir(exist_ok=True)
+    target = hooks / "pre-commit"
+    if target.exists() or target.is_symlink():
+        raise ValueError("Refusing to overwrite an existing project pre-commit hook")
+    target.write_text(HOOK)
+    target.chmod(0o755)
+    # Repository-local only. The wrapper explicitly invokes the global hook.
+    run(["git", "config", "--local", "core.hooksPath", str(hooks)], cwd=path)
+    run(["pre-commit", "install-hooks"], cwd=path)
+
+
+def new(args):
+    validate_name(args.name)
+    if args.backend is not None and args.stack != "react-rust":
+        raise ValueError("--backend applies only to react-rust")
+    if (args.runtime is not None or args.orm is not None) and args.stack != "next-node":
+        raise ValueError("--runtime/--orm apply only to next-node")
+    options = {}
+    for key, value in (
+        ("backend_framework", args.backend), ("js_runtime", args.runtime), ("orm", args.orm)
+    ):
+        if value is not None:
+            options[key] = value
+    with project_lock():
+        destination = project(args.name)
+        if destination.exists():
+            raise ValueError(f"Project already exists: {destination}")
+        if units_path(args.name).exists() or units_path(args.name).is_symlink():
+            raise ValueError("A unit directory with this project name already exists")
+        for kind, resource in (
+            ("pod", f"dk-{args.name}"), ("container", f"dk-{args.name}-db"),
+            ("volume", f"dk-{args.name}-pgdata"),
+        ):
+            if run(
+                ["podman", kind, "exists", resource], capture=True, allowed=(0, 1)
+            ).returncode == 0:
+                raise ValueError(f"An existing {kind} already uses this project name")
+        base = allocate_port()
+        run(render_command(destination, args.stack, args.name, base, options))
+        # Do not remove a partial project on failure: preserve it for review.
+        template = (destination / ".env.example").read_text()
+        descriptor = os.open(
+            destination / ".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(template.replace("DEVKIT_GENERATE_PASSWORD", secrets.token_hex(16)))
+        run(["mise", "install", "--yes"], cwd=destination)
+        run(["direnv", "allow"], cwd=destination)
+        run(["git", "init", "-b", "main"], cwd=destination)
+        install_hook(destination)
+    print(f"\nCreated {destination} ({args.stack}); reserved ports {base}–{base + 9}.")
+    print("PostgreSQL-only skeleton. No application code, signed commit, or GitHub repo created.")
+    print("\nYOU — review files, then make the signed initial commit:")
+    print(f"  cd {shlex.quote(str(destination))}")
+    print('  git add -A && git diff --cached --stat')
+    print('  git commit -S -m "Initial devkit skeleton"')
+    if not args.no_github:
+        visibility = "--public" if args.public else "--private"
+        print("YOU — confirm visibility and create/push the repository:")
+        print(f"  gh repo create negrodario/{args.name} {visibility} --source . --push")
+
+
+def list_projects():
+    rows = all_projects()
+    state = run(
+        ["podman", "pod", "ps", "--format", "{{.Name}}\t{{.Status}}"], capture=True
+    ).stdout
+    pods = dict(line.split("\t", 1) for line in state.splitlines() if "\t" in line)
+    print(f"{'NAME':31} {'STACK':13} {'WEB/API/DB':19} POD")
+    for path, data in rows:
+        base = data["port_base"]
+        print(
+            f"{path.name:31} {data['stack']:13} {base}/{base + 1}/{base + 2} "
+            f"{pods.get('dk-' + path.name, 'absent')}"
+        )
+
+
+def units_path(name):
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return config / "containers/systemd" / f"dk-{name}"
+
+
+def validate_units(path):
+    directory = units_path(path.name)
+    if directory.is_symlink():
+        raise ValueError("Refusing a symlinked unit directory")
+    if not directory.exists():
+        return directory, []
+    marker = directory / ".devkit-project"
+    if marker.is_symlink() or not marker.is_file() or marker.read_text() != str(path) + "\n":
+        raise ValueError("Installed units do not belong to this project")
+    expected = {source.name for source in (path / "deploy/quadlet").iterdir()} | {marker.name}
+    entries = list(directory.iterdir())
+    if any(entry.name not in expected or entry.is_symlink() or not entry.is_file() for entry in entries):
+        raise ValueError("Unexpected installed unit files; review manually before removing")
+    return directory, entries
+
+
+def resources(name):
+    pod = f"dk-{name}"
+    output = run(
+        ["podman", "pod", "ps", "--format", "{{.Name}}\t{{.Status}}"], capture=True
+    ).stdout
+    state = dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
+    if pod in state:
+        info = json.loads(run(["podman", "pod", "inspect", pod], capture=True).stdout)[0]
+        if (info.get("Labels") or {}).get("io.devkit.root") != str(project(name)):
+            raise ValueError("Pod is not owned by this project; review manually")
+        # Never remove an unrelated pod that happens to have the same name.
+        if any(item["Name"] not in (f"{pod}-infra", f"{pod}-db") for item in info["Containers"]):
+            raise ValueError("Pod has unexpected containers; review manually")
+    return pod in state
+
+
+def remove(args):
+    with project_lock():
+        path = project(args.name)
+        answers(path)
+        if not (path / ".git").is_dir() or (path / ".git").is_symlink():
+            raise ValueError("Expected a standalone project Git repository")
+        directory, entries = validate_units(path)
+        pod_exists = resources(args.name)
+        if pod_exists and not entries:
+            raise ValueError("Refusing to remove a pod without project-owned installed units")
+        print(f"Remove local project {path}, its pod and installed units.")
+        print("DB data will be " + ("DELETED." if args.volumes else "preserved."))
+        print("The GitHub repository will NOT be deleted.")
+        if input(f"Type {args.name} to confirm: ").strip() != args.name:
+            print("Cancelled; nothing changed.")
+            return
+        if entries:
+            services = [
+                f"dk-{args.name}-db.service", f"dk-{args.name}-pod.service",
+                f"dk-{args.name}-pgdata-volume.service",
+            ]
+            loaded = [
+                service for service in services
+                if run(
+                    ["systemctl", "--user", "show", service, "-p", "LoadState", "--value"],
+                    capture=True, allowed=(0, 1),
+                ).stdout.strip() != "not-found"
+            ]
+            if loaded:
+                run(["systemctl", "--user", "stop", *loaded])
+            if resources(args.name):
+                raise ValueError("Pod remains after stopping its units; refusing deletion")
+            for entry in entries:
+                entry.unlink()
+            directory.rmdir()
+            run(["systemctl", "--user", "daemon-reload"])
+            run(["systemctl", "--user", "reset-failed", *services], allowed=(0, 1))
+        if args.volumes:
+            volume = f"dk-{args.name}-pgdata"
+            present = run(
+                ["podman", "volume", "exists", volume], capture=True, allowed=(0, 1)
+            ).returncode == 0
+            if present:
+                run(["podman", "volume", "rm", volume])
+        # Exact validated, non-symlinked child of projects/, after explicit confirmation.
+        shutil.rmtree(path)
+        print(f"Removed {args.name}.")
+
+
+def session_text(path):
+    lines = []
+    commands = (
+        ("nvim", "NVIM_APPNAME=nvim-negro nvim"),
+        ("opencode", "opencode"), ("logs", "just logs"), ("shell", None),
+    )
+    for title, command in commands:
+        lines.extend([f"new_tab {title}", f"cd {shlex.quote(str(path))}"])
+        if command is None:
+            lines.append("launch zsh -l")
+        else:
+            setup = (
+                'eval "$(mise hook-env --force --shell zsh)" && '
+                'eval "$(direnv export zsh)" && exec ' + command
+            )
+            # env assignment needs env when following exec.
+            setup = setup.replace("exec NVIM_APPNAME=", "exec env NVIM_APPNAME=")
+            lines.append(f"launch zsh -lic {shlex.quote(setup)}")
+    return "\n".join(lines) + "\n"
+
+
+def open_project(args):
+    path = project(args.name)
+    answers(path)
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+    if not runtime.is_dir() or runtime.stat().st_uid != os.getuid():
+        raise ValueError("A user-owned XDG_RUNTIME_DIR is required")
+    with tempfile.NamedTemporaryFile(
+        mode="w", prefix=f"devkit-{args.name}-", suffix=".kitty", dir=runtime, delete=False
+    ) as handle:
+        handle.write(session_text(path))
+        session = Path(handle.name)
+    try:
+        run(["kitty", "--detach", "--session", str(session)])
+    except Exception:
+        session.unlink()
+        raise
+    print(f"Opened {args.name}; session file: {session}")
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    commands = result.add_subparsers(dest="command", required=True)
+    create = commands.add_parser("new")
+    create.add_argument("stack", choices=STACKS)
+    create.add_argument("name")
+    create.add_argument("--backend", choices=("axum", "actix"))
+    create.add_argument("--runtime", choices=("node", "bun"))
+    create.add_argument("--orm", choices=("drizzle", "prisma"))
+    create.add_argument("--public", action="store_true")
+    create.add_argument("--no-github", action="store_true")
+    create.add_argument("--local", action="store_true", help="local is already the Phase 5 default")
+    commands.add_parser("list")
+    opening = commands.add_parser("open")
+    opening.add_argument("name")
+    removing = commands.add_parser("rm")
+    removing.add_argument("name")
+    removing.add_argument("--volumes", action="store_true")
+    return result
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        if args.command == "new":
+            new(args)
+        elif args.command == "list":
+            list_projects()
+        elif args.command == "open":
+            open_project(args)
+        else:
+            remove(args)
+    except (OSError, ValueError, KeyError, RuntimeError, EOFError) as error:
+        print(f"devkit {args.command}: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

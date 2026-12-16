@@ -1,0 +1,44 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+name := "{{ project_name }}"
+units := env_var_or_default("XDG_CONFIG_HOME", env_var("HOME") / ".config") / "containers/systemd/dk-" + name
+
+{% raw -%}
+default:
+    @just --list
+
+# Install only project-owned units, then wait for the healthy database.
+up:
+    @python3 scripts/units.py install {{ quote(units) }}
+    systemctl --user daemon-reload
+    systemctl --user start dk-{{ name }}-pod.service
+    systemctl --user start dk-{{ name }}-db.service
+
+down:
+    systemctl --user stop dk-{{ name }}-pod.service
+
+restart svc:
+    @case {{ quote(svc) }} in db|pod) ;; *) echo "Expected db or pod" >&2; exit 2;; esac
+    systemctl --user restart dk-{{ name }}-{{ svc }}.service
+    systemctl --user start dk-{{ name }}-db.service
+
+rebuild: down up
+
+logs:
+    journalctl --user -f -u 'dk-{{ name }}-*'
+
+db-shell:
+    podman exec -it dk-{{ name }}-db psql -U app -d app
+
+db-check:
+    podman exec dk-{{ name }}-db psql -v ON_ERROR_STOP=1 -U app -d app -tAc 'select 1'
+
+test:
+    pre-commit run --all-files
+
+lint: test
+
+migrate:
+    @echo "No application migrations: this is a Phase 5 PostgreSQL-only skeleton." >&2
+    @exit 2
+{% endraw -%}

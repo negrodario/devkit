@@ -1,0 +1,17 @@
+[Unit]
+Description={{ project_name }} PostgreSQL {{ postgres_version }}
+
+[Container]
+ContainerName=dk-{{ project_name }}-db
+Image=docker.io/library/postgres:{{ postgres_version }}
+Pod=dk-{{ project_name }}.pod
+Volume=dk-{{ project_name }}-pgdata.volume:/var/lib/postgresql
+EnvironmentFile={{ "%h/Coding/dev/projects/" ~ project_name }}/.env
+HealthCmd=pg_isready -U app -d app
+HealthInterval=5s
+HealthRetries=12
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120

@@ -1,10 +1,53 @@
-# Phase 5 will add questions and the shared template.
-# Fail clearly instead of rendering an empty or misleading project.
 _min_copier_version: "9.19.1"
 _subdirectory: template
 _answers_file: .copier-answers.yml
 
-implementation_pending:
+project_name:
   type: str
-  default: ""
-  validator: "Scaffolding is not implemented yet; it arrives in Phase 5."
+  validator: "{% if not (project_name | regex_search('^[a-z][a-z0-9-]{1,30}$')) %}Use 2–31 lowercase letters, digits or dashes, starting with a letter.{% endif %}"
+stack:
+  type: str
+  choices: [react-django, next-node, react-rust]
+backend_framework:
+  type: str
+  choices: [axum, actix]
+  default: axum
+  when: "{{ stack == 'react-rust' }}"
+js_runtime:
+  type: str
+  choices: [node, bun]
+  default: node
+  when: "{{ stack == 'next-node' }}"
+orm:
+  type: str
+  choices: [drizzle, prisma]
+  default: drizzle
+  when: "{{ stack == 'next-node' }}"
+port_base:
+  type: int
+  help: "Allocated by devkit: web=+0, api=+1, db=+2"
+  validator: "{% if port_base < 20000 or port_base > 60990 or port_base % 10 != 0 %}Use a multiple of 10 between 20000 and 60990.{% endif %}"
+with_valkey:
+  type: bool
+  default: false
+  validator: "{% if with_valkey %}Valkey is not implemented yet; leave disabled.{% endif %}"
+with_caddy:
+  type: bool
+  default: false
+  validator: "{% if with_caddy %}Caddy is not implemented yet; leave disabled.{% endif %}"
+node_version:
+  type: str
+  default: "24"
+  when: false
+python_version:
+  type: str
+  default: "3.14"
+  when: false
+rust_version:
+  type: str
+  default: "1.100.1"
+  when: false
+postgres_version:
+  type: str
+  default: "18"
+  when: false
