@@ -1,0 +1,16 @@
+[Unit]
+Description=Devkit Phase 4 development shell
+Requires=dk-pgtest-db.service
+After=dk-pgtest-db.service
+
+[Container]
+ContainerName=dk-pgtest-shell
+Image=ghcr.io/negrodario/devkit-python:latest
+Pull=never
+Pod=dk-pgtest.pod
+Volume=%h/Coding/dev/quadlet/examples/pgtest:/workspace:Z
+Exec=sleep infinity
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120

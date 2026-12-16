@@ -68,8 +68,7 @@ Checkpoint verified on **2026-12-16**:
 - [x] Rust smoke program compiled through sccache and executed.
 - [x] keep-id bind-mounted file UID/GID 1000:1000 matches the host.
 - [x] All 30 regression tests and the redacted gitleaks directory scan pass.
-- [ ] Signed commit and push (user handover); the complete Phase 3 gate remains
-  pending until this is done.
+- [x] Signed commit and push verified by doctor before starting Phase 4.
 
 `just check-images` verifies all twelve tags, source/input labels, tool versions,
 cache settings, a Python venv, and a Rust compilation through sccache. It also

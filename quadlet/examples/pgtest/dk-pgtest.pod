@@ -1,0 +1,7 @@
+[Unit]
+Description=Devkit Phase 4 throwaway pod
+
+[Pod]
+PodName=dk-pgtest
+UserNS=keep-id
+PublishPort=127.0.0.1:55432:5432

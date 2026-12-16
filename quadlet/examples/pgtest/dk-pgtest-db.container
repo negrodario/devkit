@@ -1,0 +1,17 @@
+[Unit]
+Description=Devkit Phase 4 PostgreSQL 18
+
+[Container]
+ContainerName=dk-pgtest-db
+Image=docker.io/library/postgres:18
+Pod=dk-pgtest.pod
+Volume=dk-pgtest-pgdata.volume:/var/lib/postgresql
+Environment=POSTGRES_PASSWORD=pgtest POSTGRES_DB=app
+HealthCmd=pg_isready -U postgres -d app
+HealthInterval=5s
+HealthRetries=12
+Notify=healthy
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120

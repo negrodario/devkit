@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Run the disposable Phase 4 Quadlet checkpoint, or verify its saved evidence."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "quadlet/examples/pgtest"
+QUADLET = "/usr/libexec/podman/quadlet"
+POD = "dk-pgtest"
+VOLUME = "dk-pgtest-pgdata"
+SERVICES = (
+    "dk-pgtest-shell.service", "dk-pgtest-db.service",
+    "dk-pgtest-pod.service", "dk-pgtest-pgdata-volume.service",
+)
+FILES = (
+    "dk-pgtest.pod", "dk-pgtest-pgdata.volume",
+    "dk-pgtest-db.container", "dk-pgtest-shell.container",
+)
+REQUIRED_CHECKS = (
+    "generator", "db_active", "health", "postgres_18", "two_containers",
+    "restart_persistence", "host_connection", "shell_active",
+    "three_containers", "host_ownership", "localhost_connection", "teardown",
+)
+OWNER_FILE = EXAMPLES / "owner-test"
+PG_IMAGE = "docker.io/library/postgres:18"
+DEV_IMAGE = "ghcr.io/negrodario/devkit-python:latest"
+
+
+def units_path():
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return config / "containers/systemd" / POD
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit/pgtest.json"
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    for path in [Path(__file__).resolve(), *(EXAMPLES / name for name in FILES)]:
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def run(command, *, allowed=(0,), **kwargs):
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=180, **kwargs
+    )
+    if result.returncode not in allowed:
+        raise RuntimeError(
+            f"Command failed ({result.returncode}): {' '.join(command)}\n"
+            f"{result.stdout}{result.stderr}"
+        )
+    return result
+
+
+def exists(kind, name):
+    result = run(["podman", kind, "exists", name], allowed=(0, 1))
+    return result.returncode == 0
+
+
+def assert_clean():
+    if units_path().exists() or units_path().is_symlink():
+        raise ValueError(f"Test unit directory already exists: {units_path()}")
+    if OWNER_FILE.exists() or OWNER_FILE.is_symlink():
+        raise ValueError(f"Test ownership file already exists: {OWNER_FILE}")
+    for kind, name in (
+        ("pod", POD), ("volume", VOLUME), ("container", "dk-pgtest-db"),
+        ("container", "dk-pgtest-shell"), ("container", "dk-pgtest-infra"),
+    ):
+        if exists(kind, name):
+            raise ValueError(f"Test {kind} still exists: {name}")
+    for service in SERVICES:
+        state = run(
+            ["systemctl", "--user", "show", service, "-p", "LoadState", "--value"],
+            allowed=(0, 1),
+        ).stdout.strip()
+        if state != "not-found":
+            raise ValueError(f"Test service still loaded: {service} ({state})")
+
+
+def preflight():
+    assert_clean()
+    # Fail before installing anything if another process owns the test port.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 55432))
+    for reference in (PG_IMAGE, DEV_IMAGE):
+        run(["podman", "image", "exists", reference])
+    if ROOT != Path.home() / "Coding/dev":
+        raise ValueError("The literal example mount expects the checkout at ~/Coding/dev")
+
+
+def generate():
+    env = dict(os.environ, QUADLET_UNIT_DIRS=str(units_path()))
+    result = run([QUADLET, "-dryrun", "-user"], env=env)
+    output = result.stdout + result.stderr
+    expected = [service for service in SERVICES if "shell" not in service]
+    if (units_path() / FILES[-1]).exists():
+        expected.append("dk-pgtest-shell.service")
+    if not all(f"---{service}---" in output for service in expected):
+        raise ValueError(f"Quadlet did not generate all test services:\n{output}")
+    return output
+
+
+def psql(sql):
+    return run(
+        ["podman", "exec", "dk-pgtest-db", "psql",
+         "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "app", "-tAc", sql]
+    ).stdout.strip()
+
+
+def active(*services):
+    run(["systemctl", "--user", "is-active", *services])
+
+
+def pod_size(expected):
+    data = json.loads(run(["podman", "pod", "inspect", POD]).stdout)[0]
+    if data["State"] != "Running" or len(data["Containers"]) != expected:
+        raise ValueError(f"Expected running pod with {expected} containers")
+
+
+def install(name):
+    destination = units_path() / name
+    with destination.open("x") as handle:
+        handle.write((EXAMPLES / name).read_text())
+    destination.chmod(0o644)
+
+
+def teardown(installed):
+    # Stop the volume's oneshot service too, not just the pod and its containers.
+    loaded = [
+        service for service in SERVICES
+        if run(
+            ["systemctl", "--user", "show", service, "-p", "LoadState", "--value"],
+            allowed=(0, 1),
+        ).stdout.strip() != "not-found"
+    ]
+    if loaded:
+        run(["systemctl", "--user", "stop", *loaded])
+    for name in installed:
+        destination = units_path() / name
+        if destination.read_bytes() != (EXAMPLES / name).read_bytes():
+            raise ValueError(f"Refusing to remove modified installed file: {destination}")
+    for name in installed:
+        (units_path() / name).unlink()
+    units_path().rmdir()
+    run(["systemctl", "--user", "daemon-reload"])
+    run(["systemctl", "--user", "reset-failed", *SERVICES], allowed=(0, 1))
+    if exists("volume", VOLUME):
+        run(["podman", "volume", "rm", VOLUME])
+    if OWNER_FILE.exists():
+        OWNER_FILE.unlink()
+    assert_clean()
+
+
+def check():
+    preflight()
+    checks = {}
+    installed = []
+    units_path().mkdir(mode=0o755)
+    try:
+        for name in FILES[:-1]:
+            install(name)
+            installed.append(name)
+        generate()
+        checks["generator"] = True
+        run(["systemctl", "--user", "daemon-reload"])
+        run(["systemctl", "--user", "start", "dk-pgtest-pod.service"])
+        # Pod startup only queues Wants=DB. Explicit start waits for Notify=healthy.
+        run(["systemctl", "--user", "start", "dk-pgtest-db.service"])
+        active("dk-pgtest-pod.service", "dk-pgtest-db.service")
+        checks["db_active"] = True
+        pod_size(2)
+        checks["two_containers"] = True
+        run(["podman", "healthcheck", "run", "dk-pgtest-db"])
+        checks["health"] = True
+        version = psql("select version()")
+        if not version.startswith("PostgreSQL 18."):
+            raise ValueError(f"Unexpected PostgreSQL version: {version}")
+        checks["postgres_18"] = True
+        print(version, flush=True)
+        psql("create table t(x int); insert into t values (42)")
+        run(["systemctl", "--user", "restart", "dk-pgtest-pod.service"])
+        run(["systemctl", "--user", "start", "dk-pgtest-db.service"])
+        active("dk-pgtest-pod.service", "dk-pgtest-db.service")
+        if psql("select x from t") != "42":
+            raise ValueError("Database row did not survive the pod restart")
+        checks["restart_persistence"] = True
+        result = run(
+            ["podman", "run", "--rm", "--pull=never", "--network", "host", PG_IMAGE,
+             "psql", "postgresql://postgres:pgtest@127.0.0.1:55432/app",
+             "-v", "ON_ERROR_STOP=1", "-tAc", "select 1"]
+        )
+        if result.stdout.strip() != "1":
+            raise ValueError("Host published-port database check failed")
+        checks["host_connection"] = True
+        install(FILES[-1])
+        installed.append(FILES[-1])
+        generate()
+        run(["systemctl", "--user", "daemon-reload"])
+        run(["systemctl", "--user", "start", "dk-pgtest-shell.service"])
+        active("dk-pgtest-shell.service")
+        checks["shell_active"] = True
+        pod_size(3)
+        checks["three_containers"] = True
+        run(["podman", "exec", "dk-pgtest-shell", "touch", "/workspace/owner-test"])
+        stat = OWNER_FILE.stat()
+        if (stat.st_uid, stat.st_gid) != (os.getuid(), os.getgid()):
+            raise ValueError("Dev container file ownership differs from host UID/GID")
+        checks["host_ownership"] = True
+        probe = (
+            "import psycopg; "
+            "conn = psycopg.connect('postgresql://postgres:pgtest@localhost:5432/app'); "
+            "assert conn.execute('select 1').fetchone() == (1,); print('localhost DB: 1')"
+        )
+        result = run(
+            ["podman", "exec", "dk-pgtest-shell", "uv", "run", "--no-project",
+             "--with", "psycopg[binary]==3.3.10", "python", "-c", probe]
+        )
+        print(result.stdout.strip(), flush=True)
+        checks["localhost_connection"] = True
+        print(f"keep-id file ownership: {stat.st_uid}:{stat.st_gid}", flush=True)
+    except Exception:
+        logs = run(
+            ["journalctl", "--user", "-u", "dk-pgtest-db", "-n", "40", "--no-pager"]
+        )
+        print(logs.stdout, file=sys.stderr)
+        raise
+    finally:
+        teardown(installed)
+    checks["teardown"] = True
+    evidence = {
+        "inputs": fingerprint(), "uid": os.getuid(), "gid": os.getgid(),
+        "checked_at": datetime.now(timezone.utc).isoformat(), "checks": checks,
+        "postgres": version, "userns": "pod-level keep-id; no fallback",
+        "logout_reboot": "optional; not performed",
+    }
+    path = receipt_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(path)
+    print("PASS: Phase 4 systemd, health, persistence, host/localhost DB, ownership, teardown.")
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-pgtest to record the Phase 4 checkpoint") from error
+    if not isinstance(evidence, dict):
+        raise ValueError("Invalid Phase 4 evidence; run just check-pgtest")
+    expected = {"inputs": fingerprint(), "uid": os.getuid(), "gid": os.getgid()}
+    if any(evidence.get(key) != value for key, value in expected.items()):
+        raise ValueError("Phase 4 evidence is stale; run just check-pgtest")
+    if evidence.get("checks") != {key: True for key in REQUIRED_CHECKS}:
+        raise ValueError("Phase 4 checkpoint evidence is incomplete")
+    assert_clean()
+    print(
+        f"Quadlet/Postgres checkpoint verified at {evidence['checked_at']}; "
+        "pod-level keep-id, no fallback; test resources absent. Optional reboot not tested."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("check", "verify"))
+    args = parser.parse_args()
+    try:
+        if args.command == "check":
+            check()
+        else:
+            verify()
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.TimeoutExpired) as error:
+        print(f"Phase 4 failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

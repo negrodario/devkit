@@ -34,6 +34,10 @@ build name:
 check-images:
     python3 bin/devkit-images check
 
+# Test the disposable Phase 4 pod and remove only its test resources.
+check-pgtest:
+    python3 bin/devkit-pgtest check
+
 # GHCR publishing arrives in Phase 9.
 push-images:
     @echo "Not implemented: image publishing arrives in Phase 9." >&2

@@ -158,6 +158,15 @@ phase_3() {
     DETAIL="$output"
 }
 
+phase_4() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-pgtest" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -178,7 +187,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 3 )); then
+        if (( phase > 4 )); then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then
