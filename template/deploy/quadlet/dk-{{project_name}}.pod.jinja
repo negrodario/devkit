@@ -7,5 +7,7 @@ UserNS=keep-id
 {% if stack == 'react-django' -%}
 PublishPort=127.0.0.1:{{ port_base }}:5173
 PublishPort=127.0.0.1:{{ port_base + 1 }}:8000
+{% elif stack == 'next-node' -%}
+PublishPort=127.0.0.1:{{ port_base }}:3000
 {% endif -%}
 PublishPort=127.0.0.1:{{ port_base + 2 }}:5432

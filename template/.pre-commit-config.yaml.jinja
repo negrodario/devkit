@@ -22,4 +22,13 @@ repos:
         language: system
         pass_filenames: false
         files: ^frontend/
+{% elif stack == 'next-node' %}
+  - repo: local
+    hooks:
+      - id: next-lint
+        name: Next.js eslint, TypeScript and Prettier
+        entry: bash -c 'cd app && {{ "pnpm run" if js_runtime == "node" else "bun --bun run" }} typegen && {{ "pnpm run" if js_runtime == "node" else "bun --bun run" }} lint'
+        language: system
+        pass_filenames: false
+        files: ^app/
 {% endif -%}

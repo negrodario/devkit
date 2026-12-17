@@ -1,0 +1,20 @@
+[Unit]
+Description={{ project_name }} Next.js ({{ js_runtime }}, {{ orm }})
+Requires=dk-{{ project_name }}-db.service
+After=dk-{{ project_name }}-db.service
+
+[Container]
+ContainerName=dk-{{ project_name }}-api
+Image=ghcr.io/negrodario/devkit-node:{{ node_version }}
+Pod=dk-{{ project_name }}.pod
+WorkingDir=/workspace
+Volume=@PROJECT_ROOT@/app:/workspace:Z
+Volume=dk-{{ project_name }}-js-cache.volume:/home/dev/.cache/pnpm
+EnvironmentFile=@PROJECT_ROOT@/.env
+Environment=DEVKIT_CONTAINER=1 NEXT_TELEMETRY_DISABLED=1 BUN_INSTALL_CACHE_DIR=/home/dev/.cache/pnpm/bun
+{% set runner = 'pnpm run' if js_runtime == 'node' else 'bun --bun run' -%}
+Exec=sh -c "{{ 'pnpm install --frozen-lockfile' if js_runtime == 'node' else 'bun install --frozen-lockfile' }}{% if orm == 'prisma' %} && {{ runner }} db:generate{% endif %} && {{ runner }} typegen && {{ runner }} dev"
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=600

@@ -1,4 +1,4 @@
-name: {{ 'React Django checks' if stack == 'react-django' else 'Skeleton checks' }}
+name: {{ 'React Django checks' if stack == 'react-django' else 'Next.js checks' if stack == 'next-node' else 'Skeleton checks' }}
 on: [push, pull_request]
 
 permissions:
@@ -51,6 +51,54 @@ jobs:
         working-directory: backend
       - run: pnpm lint && pnpm test && pnpm build
         working-directory: frontend
+{% elif stack == 'next-node' %}
+  application:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:{{ postgres_version }}
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://app:ci-only-password@127.0.0.1:5432/app
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{ node_version }}"
+{% if js_runtime == 'node' %}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+{% else %}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+{% endif %}
+{% set runner = 'pnpm run' if js_runtime == 'node' else 'bun --bun run' %}
+{% if orm == 'prisma' %}
+      - run: {{ runner }} db:generate
+{% endif %}
+      - run: {{ runner }} db:migrate
+      - run: {{ runner }} typegen
+      - run: {{ runner }} lint
+      - run: {{ runner }} test
+      - run: {{ runner }} build
+      - name: Probe the built server
+        run: |
+          {{ runner }} start > /tmp/next.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          python3 ../scripts/next-wait.py 3000 {{ js_runtime }}
 {% endif %}
   skeleton:
     runs-on: ubuntu-latest
@@ -62,7 +110,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pre-commit==4.7.0
-      - run: SKIP=backend-ruff,frontend-lint pre-commit run --all-files
+      - run: SKIP=backend-ruff,frontend-lint,next-lint pre-commit run --all-files
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}

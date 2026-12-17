@@ -91,6 +91,31 @@ def render_matrix():
                 ):
                     if not (path / filename).is_file():
                         raise ValueError(f"Missing React/Django application file: {filename}")
+            elif stack == "next-node":
+                runtime, orm = options["js_runtime"], options["orm"]
+                lock = "pnpm-lock.yaml" if runtime == "node" else "bun.lock"
+                other_lock = "bun.lock" if runtime == "node" else "pnpm-lock.yaml"
+                for filename in (
+                    f"app/{lock}", "app/package.json", "app/src/app/api/health/route.ts",
+                    f"deploy/quadlet/dk-{path.name}-api.container",
+                ):
+                    if not (path / filename).is_file():
+                        raise ValueError(f"Missing Next.js application file: {filename}")
+                if (path / "app" / other_lock).exists():
+                    raise ValueError("Wrong runtime lockfile")
+                if (path / "app/prisma").exists() != (orm == "prisma"):
+                    raise ValueError("Wrong Prisma directory layout")
+                if (path / "app/drizzle").exists() != (orm == "drizzle"):
+                    raise ValueError("Wrong Drizzle directory layout")
+                if data["js_runtime"] != runtime or data["orm"] != orm:
+                    raise ValueError("Runtime/ORM answers do not match inputs")
+                config = (path / "app/next.config.ts").read_text()
+                if 'allowedDevOrigins: ["127.0.0.1", "localhost"]' not in config:
+                    raise ValueError("Missing restricted loopback development origins")
+                if ('transpilePackages: ["@prisma/client", "@prisma/adapter-pg", "pg"]' in config) != (
+                    runtime == "bun" and orm == "prisma"
+                ):
+                    raise ValueError("Wrong Bun/Prisma bundling compatibility configuration")
             elif (
                 (path / "backend/pyproject.toml").exists()
                 or (path / "frontend/package.json").exists()
@@ -103,7 +128,7 @@ def render_matrix():
             # Application lint runs after dependency installation in its checkpoint.
             run(
                 ["pre-commit", "run", "--all-files"], cwd=path,
-                env=dict(os.environ, SKIP="backend-ruff,frontend-lint"),
+                env=dict(os.environ, SKIP="backend-ruff,frontend-lint,next-lint"),
             )
             env = dict(os.environ, QUADLET_UNIT_DIRS=str(path / "deploy/quadlet"))
             generated = subprocess.run(

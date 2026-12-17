@@ -24,6 +24,48 @@ For host `pnpm gen:api`, use `just gen-api` instead: port 8000 is pod-local.
 
 The generated CI runs PostgreSQL-backed tests, ruff, frontend lint/test/build,
 checks the generated client for drift, and scans for secrets.
+{% elif stack == 'next-node' -%}
+Next.js App Router + TypeScript + PostgreSQL 18.
+Runtime: **{{ js_runtime }}**. ORM: **{{ orm }}**.
+
+```sh
+just up
+just migrate
+just test
+just lint
+just build
+just down
+```
+
+Open http://127.0.0.1:{{ port_base }}; the page shows **API: ok**.
+Health: http://127.0.0.1:{{ port_base }}/api/health (executes SELECT 1).
+The API is dynamic and never cached. `app/src/app/page.tsx` supports hot reload.
+UI and API share one service (`just restart api`); port {{ port_base + 1 }} is
+reserved but unused. This is a development server, not a production deployment.
+
+{% if orm == 'drizzle' -%}
+Edit `app/src/lib/schema.ts`, run `just db-generate`, review and commit the
+new SQL and metadata in `app/drizzle/`, then run `just migrate`.
+{% else -%}
+Edit `app/prisma/schema.prisma`, create and review a migration using Prisma's
+`migrate dev` command in the API container, then run `just db-generate`.
+Commit the schema and SQL migrations, not `app/src/generated/`. `just migrate`
+uses `migrate deploy`, applying existing migrations without an interactive prompt.
+{% endif %}
+{% if js_runtime == 'bun' -%}
+Bun is pinned to 1.4.5 in the image and CI. `bun --bun run` explicitly runs
+Next and tooling on Bun. Commit `app/bun.lock`; do not create a pnpm lockfile.
+{% if orm == 'prisma' %}
+`next.config.ts` bundles Prisma and pg with `transpilePackages` to avoid
+Turbopack's hashed external aliases, which Bun cannot resolve.
+{% endif %}
+{% else -%}
+pnpm is pinned in package.json. Commit `app/pnpm-lock.yaml`.
+{% endif %}
+
+The source and node_modules are host-visible for LSPs; the package cache is a
+named volume. Next's output and generated types are ignored. Generated CI
+installs frozen dependencies, migrates PostgreSQL, and runs lint/test/build.
 {% else -%}
 **Phase 5 skeleton — {{ stack }}.** Only PostgreSQL is operational. Application
 code and stack-specific checks arrive in Phases 6–8.

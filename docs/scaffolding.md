@@ -1,9 +1,10 @@
 # Phase 5 — project skeletons and CLI
 
-Phase 5 creates **PostgreSQL-only** skeletons, not working applications.
-Django, Next.js, and Rust application code, migrations, stack-specific tests,
-and hot reload belong to Phases 6–8. Valkey/Caddy remain disabled; the template
-rejects enabling unimplemented extras instead of silently ignoring them.
+Phase 5 originally created **PostgreSQL-only** skeletons. React/Django and
+Next.js now include application code from [Phase 6](react-django.md) and
+[Phase 7](next-node.md); only Rust remains DB-only until Phase 8.
+The skeleton-only operations below apply to Rust projects. Valkey/Caddy remain
+disabled; enabling an unimplemented extra is rejected.
 
 ## Create a project
 
@@ -59,8 +60,9 @@ just down
 ```
 
 `just up` copies managed units to the user's Quadlet directory and waits for
-the DB's health notification. Only PostgreSQL is started; reserved web/API
-ports are not published yet. The installer resolves `.env` to the actual
+the DB's health notification. Only PostgreSQL is started for Rust skeletons;
+their web/API ports are not published yet. Django and Next.js start application
+services too. The installer resolves `.env` to the actual
 project path, refuses unrelated unit directories/pods, and records ownership
 markers/labels. The raw DB unit's `%h/Coding/dev/projects/...` path is the
 reference factory layout; always install with `just up` to resolve other paths.
@@ -86,7 +88,7 @@ part of the automated checkpoint; session generation has regression coverage.
 
 `rm` validates ownership and asks for the exact project name **before** stopping
 services or deleting anything. It removes only that local project, its units,
-and (with `--volumes`) its DB volume. It never deletes the GitHub repository.
+and (with `--volumes`) its declared DB/cache volumes. It never deletes the GitHub repository.
 Default-preserved volumes outlive the project; review/manage them explicitly
 with Podman if they are no longer wanted.
 
@@ -115,8 +117,8 @@ removed afterward. No commit or real credential is used.
 
 ```sh
 just test-templates
-devkit new react-django skel --no-github
-devkit new next-node skel-two --runtime bun --orm prisma --no-github
+devkit new react-rust skel --backend axum --no-github
+devkit new react-rust skel-two --backend actix --no-github
 just check-skeletons skel skel-two
 ```
 

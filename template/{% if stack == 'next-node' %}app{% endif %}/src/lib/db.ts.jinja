@@ -1,0 +1,61 @@
+{% if orm == 'drizzle' -%}
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { notes } from "./schema";
+{% else -%}
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../generated/prisma/client";
+{% endif -%}
+import { databaseUrl } from "./env";
+
+function createDatabase() {
+{%- if orm == 'drizzle' %}
+  const client = postgres(databaseUrl(), { max: 5 });
+  return { client, db: drizzle(client) };
+{%- else %}
+  return new PrismaClient({
+    adapter: new PrismaPg({ connectionString: databaseUrl() }),
+  });
+{%- endif %}
+}
+
+// Reuse the pool across Next development reloads, but connect lazily so builds
+// and type generation do not require a reachable database.
+const state = globalThis as typeof globalThis & {
+  devkitDatabase?: ReturnType<typeof createDatabase>;
+};
+
+function database() {
+  return (state.devkitDatabase ??= createDatabase());
+}
+
+export async function checkDatabase(): Promise<boolean> {
+{%- if orm == 'drizzle' %}
+  const result = await database().db.execute(sql`SELECT 1 AS value`);
+{%- else %}
+  const result = await database().$queryRaw<
+    { value: number }[]
+  >`SELECT 1 AS value`;
+{%- endif %}
+  return result[0]?.value === 1;
+}
+
+export async function countNotes(): Promise<number> {
+{%- if orm == 'drizzle' %}
+  return database().db.$count(notes);
+{%- else %}
+  return database().note.count();
+{%- endif %}
+}
+
+export async function closeDatabase() {
+  if (state.devkitDatabase) {
+{%- if orm == 'drizzle' %}
+    await state.devkitDatabase.client.end();
+{%- else %}
+    await state.devkitDatabase.$disconnect();
+{%- endif %}
+    delete state.devkitDatabase;
+  }
+}

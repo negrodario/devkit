@@ -1,0 +1,9 @@
+# Runtime installs are explicit; host hooks must not relink container node_modules.
+verifyDepsBeforeRun: false
+allowBuilds:
+  esbuild: true
+{% if orm == 'prisma' %}
+  "@prisma/engines": true
+  prisma: true
+  "@prisma/client": false
+{% endif -%}

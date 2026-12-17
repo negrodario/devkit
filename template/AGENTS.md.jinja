@@ -12,6 +12,20 @@ Stack: React/TypeScript (Vite, pnpm) + Django 5.2 LTS/django-ninja (uv) + Postgr
 - `just host-sync` creates `backend/.venv` for basedpyright. Container Python
   uses a separate named volume at `/opt/venv`; node_modules is host-visible.
 - Keep uv.lock and pnpm-lock.yaml committed; runtime installs are locked.
+{% elif stack == 'next-node' -%}
+Stack: Next.js App Router/TypeScript + PostgreSQL 18.
+Runtime: {{ js_runtime }}. ORM: {{ orm }}.
+
+- `app/src/app/` contains pages and `api/health/route.ts` (SELECT 1, no caching).
+- `app/src/lib/db.ts` owns a lazy, reload-safe pool; schema and committed migrations
+  belong to {{ 'Drizzle (app/drizzle/)' if orm == 'drizzle' else 'Prisma (app/prisma/)' }}.
+- Use `just migrate`, `just db-generate`, `just test`, `just lint`, `just build`.
+- Keep {{ 'pnpm-lock.yaml' if js_runtime == 'node' else 'bun.lock' }} committed.
+  {% if js_runtime == 'bun' %}Use `bun --bun run` so Next and tooling run on Bun, not Node.{% else %}Use pnpm via the packageManager pin.{% endif %}
+- Do not edit generated Prisma client code, `.next/`, or `next-env.d.ts`.
+- The UI and API both use web port {{ port_base }}; port {{ port_base + 1 }}
+  is reserved but not published. Container `DEVKIT_CONTAINER=1` selects
+  DATABASE_URL_CONTAINER; host/CI use DATABASE_URL.
 {% else -%}
 Stack: {{ stack }}. This is a Phase 5, PostgreSQL-only skeleton.
 Application code, migrations, and stack-specific lint/test commands arrive in

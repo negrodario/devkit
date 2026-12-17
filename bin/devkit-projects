@@ -84,7 +84,7 @@ def answers(path):
         raise ValueError(f"Refusing symlinked answers: {source}")
     values = {}
     for line in source.read_text().splitlines():
-        match = re.fullmatch(r"(project_name|stack|port_base):\s*(.*?)\s*", line)
+        match = re.fullmatch(r"(project_name|stack|port_base|js_runtime|orm):\s*(.*?)\s*", line)
         if not match:
             continue
         key, value = match.groups()
@@ -103,6 +103,9 @@ def answers(path):
     if not 20000 <= base <= 60990 or base % 10:
         raise ValueError(f"Invalid port_base in {source}")
     values["port_base"] = base
+    if values["stack"] == "next-node":
+        if values.get("js_runtime") not in ("node", "bun") or values.get("orm") not in ("drizzle", "prisma"):
+            raise ValueError(f"Invalid Next.js runtime/ORM in {source}")
     return values
 
 
@@ -195,6 +198,10 @@ def new(args):
                 ("volume", f"dk-{args.name}-{volume}")
                 for volume in ("venv", "uv-cache", "pnpm-cache")
             ]
+        elif args.stack == "next-node":
+            expected_resources += [
+                ("container", f"dk-{args.name}-api"), ("volume", f"dk-{args.name}-js-cache"),
+            ]
         for kind, resource in expected_resources:
             if run(
                 ["podman", kind, "exists", resource], capture=True, allowed=(0, 1)
@@ -214,10 +221,16 @@ def new(args):
         run(["git", "init", "-b", "main"], cwd=destination)
         install_hook(destination)
     print(f"\nCreated {destination} ({args.stack}); reserved ports {base}–{base + 9}.")
-    description = "React/Django application." if args.stack == "react-django" else "PostgreSQL-only skeleton."
+    description = {
+        "react-django": "React/Django application.",
+        "next-node": "Next.js application.",
+        "react-rust": "PostgreSQL-only skeleton.",
+    }[args.stack]
     print(description + " No signed commit or GitHub repo created.")
     if args.stack == "react-django":
         print("Before committing, run: just up && just migrate && just host-sync")
+    elif args.stack == "next-node":
+        print("Before committing, run: just up && just migrate && just test && just lint")
     print("\nYOU — review files, then make the signed initial commit:")
     print(f"  cd {shlex.quote(str(destination))}")
     print('  git add -A && git diff --cached --stat')

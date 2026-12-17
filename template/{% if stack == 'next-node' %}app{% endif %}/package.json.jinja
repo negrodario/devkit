@@ -1,0 +1,57 @@
+{
+  "name": "app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+{%- if js_runtime == 'node' %}
+  "packageManager": "pnpm@12.29.0",
+{%- else %}
+  "trustedDependencies": [
+    "esbuild"{% if orm == 'prisma' %},
+    "@prisma/engines",
+    "prisma",
+    "@prisma/client"{% endif %}
+  ],
+{%- endif %}
+  "scripts": {
+    "dev": "next dev --hostname 0.0.0.0 --port 3000",
+    "build": "next build",
+    "start": "next start --hostname 0.0.0.0 --port 3000",
+    "test": "vitest run",
+    "lint": "eslint . && tsc --noEmit && prettier --check .",
+    "format": "prettier --write .",
+    "typegen": "next typegen",
+    "db:generate": "{{ 'drizzle-kit generate' if orm == 'drizzle' else 'prisma generate' }}",
+    "db:migrate": "{{ 'tsx scripts/migrate.ts' if orm == 'drizzle' else 'prisma migrate deploy' }}"
+  },
+  "dependencies": {
+    "next": "16.5.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+{%- if orm == 'drizzle' %}
+    "drizzle-orm": "0.45.4",
+    "postgres": "4.3.0"
+{%- else %}
+    "@prisma/client": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "pg": "8.23.1"
+{%- endif %}
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.2",
+    "eslint-config-next": "16.5.2",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+{%- if orm == 'drizzle' %}
+    "drizzle-kit": "0.31.11",
+    "tsx": "4.23.16"
+{%- else %}
+    "@types/pg": "8.23.1",
+    "prisma": "7.10.1"
+{%- endif %}
+  }
+}

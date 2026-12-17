@@ -1,0 +1,26 @@
+"""Wait for the Next.js database-backed health endpoint."""
+
+from http.client import HTTPException
+import json
+import sys
+import time
+from urllib.request import urlopen
+
+
+def wait(port, runtime=None):
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(f"http://127.0.0.1:{int(port)}/api/health", timeout=5) as response:
+                if json.load(response) == {"status": "ok", "db": True}:
+                    if runtime and response.headers.get("X-Devkit-Runtime") != runtime:
+                        raise SystemExit(f"Next.js is not running on expected runtime: {runtime}")
+                    return
+        except (OSError, HTTPException, ValueError):
+            pass
+        time.sleep(1)
+    raise SystemExit("Next.js is not healthy; see just logs")
+
+
+if __name__ == "__main__":
+    wait(*sys.argv[1:])

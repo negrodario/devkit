@@ -12,3 +12,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.local
+{% if stack == 'next-node' -%}
+next-env.d.ts
+*.tsbuildinfo
+app/src/generated/
+{% endif -%}

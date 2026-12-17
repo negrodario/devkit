@@ -1,0 +1,7 @@
+.next/
+next-env.d.ts
+src/generated/
+pnpm-lock.yaml
+bun.lock
+drizzle/
+prisma/migrations/

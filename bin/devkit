@@ -190,6 +190,15 @@ phase_6() {
     DETAIL="$output"
 }
 
+phase_7() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-next" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -210,7 +219,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 6 )); then
+        if (( phase > 7 )); then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then

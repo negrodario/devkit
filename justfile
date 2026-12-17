@@ -54,3 +54,11 @@ check-skeletons first second:
 # Live React/Django gate; confirm manual checks only after doing them.
 check-django name *flags:
     python3 bin/devkit-django check {{ quote(name) }} {{ flags }}
+
+# Exercise node/bun x drizzle/prisma without signing or creating repositories.
+check-next first second third fourth:
+    python3 bin/devkit-next matrix {{ quote(first) }} {{ quote(second) }} {{ quote(third) }} {{ quote(fourth) }}
+
+# Confirm browser HMR and the default demo's signed/private green CI before cleanup.
+complete-next name *flags:
+    python3 bin/devkit-next complete {{ quote(name) }} {{ flags }}

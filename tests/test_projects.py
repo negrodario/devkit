@@ -86,6 +86,27 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             projects.answers(path)
 
+    def test_next_answers_preserve_and_validate_runtime_orm(self):
+        path = self.make_project()
+        source = path / ".copier-answers.yml"
+        source.write_text(
+            "project_name: sample\nstack: next-node\nport_base: 20000\n"
+            "js_runtime: bun\norm: prisma\n"
+        )
+        self.assertEqual(projects.answers(path)["js_runtime"], "bun")
+        self.assertEqual(projects.answers(path)["orm"], "prisma")
+        for invalid in (
+            "js_runtime: deno\norm: prisma\n",
+            "js_runtime: node\norm: other\n",
+            "",
+            "js_runtime: node\norm: prisma\norm: drizzle\n",
+        ):
+            source.write_text(
+                "project_name: sample\nstack: next-node\nport_base: 20000\n" + invalid
+            )
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                projects.answers(path)
+
     def test_copier_command_uses_safe_mode_and_separate_arguments(self):
         command = projects.render_command(
             self.root / "destination",
@@ -110,6 +131,28 @@ class ProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "already exists"):
                 projects.new(args)
             runner.assert_not_called()
+
+    def test_next_cache_collision_blocks_rendering(self):
+        args = projects.parser().parse_args(
+            ["new", "next-node", "sample", "--no-github"]
+        )
+
+        def resource_query(command, **kwargs):
+            return SimpleNamespace(
+                returncode=0 if command[-1] == "dk-sample-js-cache" else 1
+            )
+
+        with (
+            patch.object(projects, "run", side_effect=resource_query) as runner,
+            patch.object(projects, "allocate_port") as allocate,
+            patch.object(projects, "units_path", return_value=self.root / "absent"),
+        ):
+            with self.assertRaisesRegex(ValueError, "existing volume"):
+                projects.new(args)
+            allocate.assert_not_called()
+            self.assertTrue(
+                all(call.args[0][0] == "podman" for call in runner.call_args_list)
+            )
 
     def test_stack_specific_options_are_validated_before_side_effects(self):
         args = projects.parser().parse_args(
@@ -151,6 +194,43 @@ class ProjectTests(unittest.TestCase):
         ):
             projects.remove(args)
             runner.assert_not_called()
+        self.assertFalse(path.exists())
+
+    def test_next_removal_deletes_only_declared_db_and_cache_volumes(self):
+        path = self.make_project()
+        (path / ".copier-answers.yml").write_text(
+            "project_name: sample\nstack: next-node\nport_base: 20000\n"
+            "js_runtime: node\norm: drizzle\n"
+        )
+        for suffix in ("pgdata", "js-cache"):
+            (path / f"deploy/quadlet/dk-sample-{suffix}.volume").write_text(
+                "[Volume]\n"
+            )
+        args = projects.parser().parse_args(["rm", "sample", "--volumes"])
+        with (
+            patch.object(
+                projects, "validate_units", return_value=(self.root / "absent", [])
+            ),
+            patch.object(projects, "resources", return_value=False),
+            patch.object(
+                projects, "run", return_value=SimpleNamespace(returncode=0)
+            ) as runner,
+            patch("builtins.input", return_value="sample"),
+            redirect_stdout(StringIO()),
+        ):
+            projects.remove(args)
+            removed = {
+                tuple(call.args[0])
+                for call in runner.call_args_list
+                if call.args[0][:3] == ["podman", "volume", "rm"]
+            }
+            self.assertEqual(
+                removed,
+                {
+                    ("podman", "volume", "rm", "dk-sample-pgdata"),
+                    ("podman", "volume", "rm", "dk-sample-js-cache"),
+                },
+            )
         self.assertFalse(path.exists())
 
     def test_unmarked_units_cannot_be_removed(self):

@@ -2,9 +2,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 name := "{{ project_name }}"
 units := env_var_or_default("XDG_CONFIG_HOME", env_var("HOME") / ".config") / "containers/systemd/dk-" + name
-services := "{{ 'db api web' if stack == 'react-django' else 'db' }}"
-allowed := "{{ 'db|api|web|pod' if stack == 'react-django' else 'db|pod' }}"
-ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack == 'react-django' else 'true' }}"
+services := "{{ 'db api web' if stack == 'react-django' else 'db api' if stack == 'next-node' else 'db' }}"
+allowed := "{{ 'db|api|web|pod' if stack == 'react-django' else 'db|api|pod' if stack == 'next-node' else 'db|pod' }}"
+ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack == 'react-django' else 'python3 scripts/next-wait.py ' ~ port_base ~ ' ' ~ js_runtime if stack == 'next-node' else 'true' }}"
 
 {% raw -%}
 default:
@@ -63,6 +63,27 @@ gen-api:
 # Host-only virtualenv for Mason/basedpyright; runtime remains in /opt/venv.
 host-sync:
     cd backend && UV_PROJECT_ENVIRONMENT=.venv uv sync --locked
+{% endraw -%}
+{% elif stack == 'next-node' -%}
+runner := "{{ 'pnpm run' if js_runtime == 'node' else 'bun --bun run' }}"
+{% raw %}
+api := "dk-" + name + "-api"
+
+migrate:
+    podman exec {{ api }} {{ runner }} db:migrate
+
+db-generate:
+    podman exec {{ api }} {{ runner }} db:generate
+
+test:
+    podman exec {{ api }} {{ runner }} test
+
+lint:
+    podman exec {{ api }} {{ runner }} typegen
+    podman exec {{ api }} {{ runner }} lint
+
+build:
+    podman exec {{ api }} {{ runner }} build
 {% endraw -%}
 {% else -%}
 {% raw -%}

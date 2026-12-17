@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Phase 7 matrix, user-confirmed completion, and read-only gate verification."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from html.parser import HTMLParser
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+ROOT = Path(__file__).resolve().parents[1]
+loader = SourceFileLoader("next_projects", str(ROOT / "bin/devkit-projects"))
+spec = spec_from_loader(loader.name, loader)
+projects = module_from_spec(spec)
+loader.exec_module(projects)
+VARIANTS = {(runtime, orm) for runtime in ("node", "bun") for orm in ("drizzle", "prisma")}
+
+
+def run(command, cwd=ROOT):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=900
+    ).strip()
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [ROOT / "copier.yml", ROOT / "bin/devkit-projects", Path(__file__).resolve()]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def snapshot(path):
+    """Hash project source, never ignored credentials, dependencies or build output."""
+    result = subprocess.check_output([
+        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+    ], cwd=path)
+    digest = hashlib.sha256()
+    for filename in sorted(set(result.decode().split("\0")) - {""}):
+        relative = Path(filename)
+        if (
+            relative.is_absolute() or ".." in relative.parts
+            or any(part.startswith(".env") and part not in (".env.example", ".envrc")
+                   for part in relative.parts)
+        ):
+            raise ValueError("Private environment files must not be staged")
+        target = path / relative
+        if target.is_symlink() or not target.is_file():
+            raise ValueError("Expected regular project source files")
+        digest.update(filename.encode())
+        digest.update(target.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit/next.json"
+
+
+def save(evidence):
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+
+
+def validate_matrix(rows):
+    if not isinstance(rows, list) or len(rows) != 4:
+        raise ValueError("Provide exactly four Next.js variants")
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Invalid Next.js matrix entry")
+    if {tuple(row.get(key) for key in ("js_runtime", "orm")) for row in rows} != VARIANTS:
+        raise ValueError("Expected node/bun × drizzle/prisma exactly once")
+    if len({row.get("project_name") for row in rows}) != 4 or len({row.get("port_base") for row in rows}) != 4:
+        raise ValueError("Matrix project names and port blocks must be distinct")
+    for row in rows:
+        projects.validate_name(row["project_name"])
+        base = row["port_base"]
+        if row.get("stack") != "next-node" or type(base) is not int or not 20000 <= base <= 60990 or base % 10:
+            raise ValueError("Invalid Next.js matrix entry")
+
+
+def load():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-next with all four demo names first") from error
+    if not isinstance(evidence, dict) or (
+        evidence.get("inputs") != fingerprint() or evidence.get("uid") != os.getuid()
+        or evidence.get("automated") is not True
+    ):
+        raise ValueError("Phase 7 evidence is stale or incomplete; rerun the matrix")
+    validate_matrix(evidence.get("projects"))
+    return evidence
+
+
+class DevPage(HTMLParser):
+    """Extract real script URLs and status text, not strings in Next payloads."""
+
+    def __init__(self):
+        super().__init__()
+        self.scripts = []
+        self.statuses = []
+        self.status_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        source = attrs.get("src", "")
+        if tag == "script" and source.startswith("/_next/static/"):
+            self.scripts.append(source)
+        if self.status_depth:
+            self.status_depth += 1
+        elif attrs.get("role") == "status":
+            self.statuses.append("")
+            self.status_depth = 1
+
+    def handle_endtag(self, tag):
+        if self.status_depth:
+            self.status_depth -= 1
+
+    def handle_data(self, data):
+        if self.status_depth:
+            self.statuses[-1] += data
+
+
+def dev_origins(port):
+    """Probe a real dev asset with browser headers; deny unrelated origins."""
+    base = f"http://127.0.0.1:{int(port)}"
+    page = DevPage()
+    with urlopen(base, timeout=30) as response:
+        page.feed(response.read().decode())
+    if not page.scripts:
+        raise ValueError("Next.js page has no development scripts to probe")
+    asset = base + page.scripts[0]
+    for origin, expected in (
+        (base, 200), (f"http://localhost:{int(port)}", 200),
+        ("https://untrusted.invalid", 403),
+    ):
+        for headers in (
+            {"Origin": origin, "Sec-Fetch-Mode": "cors"},
+            {
+                "Referer": origin + "/", "Sec-Fetch-Mode": "no-cors",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        ):
+            try:
+                with urlopen(Request(asset, headers=headers), timeout=30) as response:
+                    status = response.status
+            except HTTPError as error:
+                status = error.code
+                error.close()
+            if status != expected:
+                raise ValueError(
+                    f"Next.js dev origin regression: {origin} returned {status}, "
+                    f"expected {expected} ({'Origin' if 'Origin' in headers else 'Referer'})"
+                )
+
+
+def hydration(port):
+    """Require a hydrated health display in a fresh, isolated browser profile."""
+    browser = next(
+        (path for name in ("google-chrome", "chromium", "chromium-browser")
+         if (path := shutil.which(name))),
+        None,
+    )
+    if browser is None:
+        raise ValueError("Next.js hydration checkpoint requires Chrome or Chromium on PATH")
+    with tempfile.TemporaryDirectory(prefix="devkit-browser-", dir="/tmp/opencode") as profile:
+        result = subprocess.run(
+            [
+                browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+                "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+                "--disable-background-networking", f"--user-data-dir={profile}",
+                "--dump-dom", "--timeout=20000", "--virtual-time-budget=10000",
+                f"http://127.0.0.1:{int(port)}",
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+    page = DevPage()
+    page.feed(result.stdout)
+    if "API: ok" not in [status.strip() for status in page.statuses]:
+        raise ValueError("Browser hydration failed: the rendered status is not API: ok")
+
+
+def matrix(names):
+    paths = [projects.project(name) for name in names]
+    rows = [projects.answers(path) for path in paths]
+    validate_matrix(rows)  # Validate all inputs before starting any services.
+    for path, row in zip(paths, rows, strict=True):
+        for recipe in ("up", "migrate", "test", "lint", "build"):
+            print(f"{path.name}: just {recipe}", flush=True)
+            print(run(["just", recipe], path), flush=True)
+        with urlopen(f"http://127.0.0.1:{row['port_base']}/api/health", timeout=10) as response:
+            if json.load(response) != {"status": "ok", "db": True}:
+                raise ValueError("Next.js database-backed health failed")
+            if response.headers.get("X-Devkit-Runtime") != row["js_runtime"]:
+                raise ValueError("Next.js is not executing on the chosen runtime")
+        dev_origins(row["port_base"])
+        hydration(row["port_base"])
+        print(f"{path.name}: dev origins restricted correctly; browser hydrated API: ok", flush=True)
+        row["source"] = snapshot(path)
+    save({
+        "inputs": fingerprint(), "uid": os.getuid(), "automated": True,
+        "checked_at": datetime.now(timezone.utc).isoformat(), "projects": rows,
+        "hmr_confirmed_by_user": False,
+    })
+    print("PASS: all four variants healthy; migrate/test/lint/build, dev origins and hydration passed.")
+    print("YOU — verify browser hot reload in all four variants, sign/push node+drizzle")
+    print("to a private repository, then run just complete-next DEFAULT --confirm-hmr.")
+    print("Keep all four projects until completion records their source and CI checks.")
+
+
+def github(repository, sha):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Invalid GitHub checkpoint identity")
+    info = json.loads(run(["gh", "repo", "view", repository, "--json", "visibility"]))
+    if info["visibility"] != "PRIVATE":
+        raise ValueError("The default Next.js demo repository must be private")
+    if run(["gh", "api", f"repos/{repository}/commits/main", "--jq", ".sha"]) != sha:
+        raise ValueError("Private GitHub main does not match the verified demo commit")
+    runs = json.loads(run([
+        "gh", "run", "list", "--repo", repository, "--commit", sha,
+        "--workflow", "ci.yml", "--event", "push", "--limit", "1",
+        "--json", "headSha,status,conclusion",
+    ]))
+    if not runs or runs[0] != {"headSha": sha, "status": "completed", "conclusion": "success"}:
+        raise ValueError("Latest push CI for the default demo is not green")
+
+
+def complete(name, confirm_hmr):
+    if not confirm_hmr:
+        raise ValueError("Confirm browser HMR in all four variants with --confirm-hmr after testing it")
+    evidence = load()
+    default = None
+    for row in evidence["projects"]:
+        path = projects.project(row["project_name"])
+        if projects.answers(path) != {key: value for key, value in row.items() if key != "source"}:
+            raise ValueError("Matrix answers changed; rerun the matrix")
+        if snapshot(path) != row["source"]:
+            raise ValueError("Matrix source changed; restore test edits or rerun the matrix")
+        if row["project_name"] == name and (row["js_runtime"], row["orm"]) == ("node", "drizzle"):
+            default = path
+    if default is None:
+        raise ValueError("Default must be the node+drizzle project from the matrix")
+    if run(["git", "status", "--porcelain"], default):
+        raise ValueError("Review and commit the default demo changes first")
+    run(["git", "verify-commit", "HEAD"], default)
+    sha = run(["git", "rev-parse", "HEAD"], default)
+    repository = json.loads(run(["gh", "repo", "view", "--json", "nameWithOwner"], default))["nameWithOwner"]
+    github(repository, sha)
+    evidence.update(
+        hmr_confirmed_by_user=True, signed_default={"repository": repository, "head": sha},
+        completed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    save(evidence)
+    print("PASS: default signed/private CI verified; all four HMR checks confirmed by user.")
+    print("YOU — remove the four disposable local demos and volumes (not their GitHub repo):")
+    for row in evidence["projects"]:
+        print(f"  devkit rm {row['project_name']} --volumes")
+
+
+def verify():
+    evidence = load()
+    if evidence.get("hmr_confirmed_by_user") is not True or not isinstance(evidence.get("signed_default"), dict):
+        raise ValueError("Finish browser checks and run just complete-next DEFAULT --confirm-hmr")
+    for row in evidence["projects"]:
+        name = row["project_name"]
+        units = projects.units_path(name)
+        if projects.project(name).exists() or units.exists() or units.is_symlink():
+            raise ValueError(f"Finish cleanup with devkit rm {name} --volumes")
+        for kind, suffix in (
+            ("pod", ""), ("container", "-infra"), ("container", "-db"),
+            ("container", "-api"), ("volume", "-pgdata"), ("volume", "-js-cache"),
+        ):
+            result = subprocess.run(
+                ["podman", kind, "exists", f"dk-{name}{suffix}"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if result.returncode != 1:
+                raise ValueError(f"Checkpoint resource remains or cannot be checked: dk-{name}{suffix}")
+    default = evidence["signed_default"]
+    github(default["repository"], default["head"])
+    print(
+        f"Next.js matrix verified at {evidence['checked_at']}; four variants, migrations, "
+        "tests/lint/build, runtime, private default CI and cleanup checked; "
+        "browser HMR confirmed by user. Factory commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    live = commands.add_parser("matrix")
+    live.add_argument("names", nargs=4)
+    finish = commands.add_parser("complete")
+    finish.add_argument("name")
+    finish.add_argument("--confirm-hmr", action="store_true")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "matrix":
+            matrix(args.names)
+        elif args.command == "complete":
+            complete(args.name, args.confirm_hmr)
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 7 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
