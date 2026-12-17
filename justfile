@@ -43,10 +43,14 @@ push-images:
     @echo "Not implemented: image publishing arrives in Phase 9." >&2
     @exit 2
 
-# Render all seven question variants and validate the PostgreSQL-only skeletons.
+# Render all seven question variants and validate shared files and Quadlets.
 test-templates:
     python3 bin/devkit-skeletons render
 
 # Check two fresh disposable skeletons; hands over their removal afterward.
 check-skeletons first second:
     python3 bin/devkit-skeletons check {{ quote(first) }} {{ quote(second) }}
+
+# Live React/Django gate; confirm manual checks only after doing them.
+check-django name *flags:
+    python3 bin/devkit-django check {{ quote(name) }} {{ flags }}

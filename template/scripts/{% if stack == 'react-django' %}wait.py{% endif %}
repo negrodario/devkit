@@ -1,0 +1,28 @@
+"""Wait for both the API and its Vite proxy, without requiring host curl."""
+
+import json
+from http.client import HTTPException
+import sys
+import time
+from urllib.request import urlopen
+
+
+def wait(web, api):
+    pending = {int(web), int(api)}
+    deadline = time.monotonic() + 240
+    while pending and time.monotonic() < deadline:
+        for port in pending.copy():
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as response:
+                    if json.load(response) == {"status": "ok", "db": True}:
+                        pending.remove(port)
+            except (OSError, HTTPException, ValueError):
+                pass
+        if pending:
+            time.sleep(1)
+    if pending:
+        raise SystemExit(f"Services not ready on ports {sorted(pending)}; see just logs")
+
+
+if __name__ == "__main__":
+    wait(*sys.argv[1:])

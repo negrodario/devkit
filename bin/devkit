@@ -20,7 +20,7 @@ Usage: devkit <command>
 
   new <stack> <name> [--backend axum|actix] [--runtime node|bun]
                     [--orm drizzle|prisma] [--public] [--no-github] [--local]
-              Create a PostgreSQL-only project skeleton; hand over commit/GitHub
+              Scaffold a project; hand over signed commit/GitHub creation
   open <name> Open kitty tabs for nvim, opencode, logs and shell
   list        List projects, reserved ports and pod state
   rm <name> [--volumes]
@@ -181,6 +181,15 @@ phase_5() {
     DETAIL="$output"
 }
 
+phase_6() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-django" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -201,7 +210,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 5 )); then
+        if (( phase > 6 )); then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then

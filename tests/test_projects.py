@@ -161,6 +161,37 @@ class ProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "do not belong"):
                 projects.validate_units(path)
 
+    def test_pod_resources_allow_declared_application_containers_only(self):
+        path = self.make_project()
+        for service in ("db", "api", "web"):
+            (path / f"deploy/quadlet/dk-sample-{service}.container").write_text(
+                "[Container]\n"
+            )
+        import json
+
+        info = {
+            "Labels": {"io.devkit.root": str(path)},
+            "Containers": [
+                {"Name": f"dk-sample-{s}"} for s in ("infra", "db", "api", "web")
+            ],
+        }
+        for extra in (False, True):
+            if extra:
+                info["Containers"].append({"Name": "unrelated"})
+            with patch.object(
+                projects,
+                "run",
+                side_effect=[
+                    SimpleNamespace(stdout="dk-sample\tRunning\n"),
+                    SimpleNamespace(stdout=json.dumps([info])),
+                ],
+            ):
+                if extra:
+                    with self.assertRaisesRegex(ValueError, "unexpected containers"):
+                        projects.resources("sample")
+                else:
+                    self.assertTrue(projects.resources("sample"))
+
     def test_open_session_has_four_tabs_and_explicit_environment_activation(self):
         text = projects.session_text(self.root / "projects/sample")
         self.assertEqual(text.count("new_tab "), 4)

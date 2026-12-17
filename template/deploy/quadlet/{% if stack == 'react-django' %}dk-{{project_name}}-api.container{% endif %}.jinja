@@ -1,0 +1,20 @@
+[Unit]
+Description={{ project_name }} Django API
+Requires=dk-{{ project_name }}-db.service
+After=dk-{{ project_name }}-db.service
+
+[Container]
+ContainerName=dk-{{ project_name }}-api
+Image=ghcr.io/negrodario/devkit-python:{{ python_version }}
+Pod=dk-{{ project_name }}.pod
+WorkingDir=/workspace
+Volume=@PROJECT_ROOT@/backend:/workspace:Z
+Volume=dk-{{ project_name }}-venv.volume:/opt/venv
+Volume=dk-{{ project_name }}-uv-cache.volume:/home/dev/.cache/uv
+EnvironmentFile=@PROJECT_ROOT@/.env
+Environment=DEVKIT_CONTAINER=1
+Exec=sh -c "uv sync --locked && uv run --no-sync manage.py runserver 0.0.0.0:8000"
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=300

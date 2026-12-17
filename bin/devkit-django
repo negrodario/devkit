@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Phase 6 application checkpoint; verify is strictly read-only."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.request import urlopen
+
+
+ROOT = Path(__file__).resolve().parents[1]
+loader = SourceFileLoader("django_projects", str(ROOT / "bin/devkit-projects"))
+spec = spec_from_loader(loader.name, loader)
+projects = module_from_spec(spec)
+loader.exec_module(projects)
+MANUAL = ("api_reload", "web_hmr", "editor")
+
+
+def run(command, cwd=ROOT):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=600
+    ).strip()
+
+
+def fingerprint():
+    paths = [ROOT / "copier.yml", ROOT / "bin/devkit-projects", Path(__file__).resolve()]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit/django.json"
+
+
+def health(port):
+    with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as response:
+        if json.load(response) != {"status": "ok", "db": True}:
+            raise ValueError("Database-backed API health failed")
+
+
+def github(path):
+    repo = json.loads(run(["gh", "repo", "view", "--json", "nameWithOwner,visibility"], path))
+    if repo["visibility"] != "PRIVATE":
+        raise ValueError("The Phase 6 demo repository must be private")
+    sha = run(["git", "rev-parse", "HEAD"], path)
+    remote = run(["gh", "api", f"repos/{repo['nameWithOwner']}/commits/main", "--jq", ".sha"])
+    if sha != remote:
+        raise ValueError("Private GitHub main does not match the demo HEAD")
+    runs = json.loads(run([
+        "gh", "run", "list", "--repo", repo["nameWithOwner"], "--commit", sha,
+        "--workflow", "ci.yml", "--event", "push", "--limit", "1",
+        "--json", "headSha,status,conclusion",
+    ]))
+    if not runs or runs[0] != {
+        "headSha": sha, "status": "completed", "conclusion": "success"
+    }:
+        raise ValueError("The latest push CI run for the demo HEAD is not green yet")
+    return sha, repo["nameWithOwner"]
+
+
+def check(args):
+    path = projects.project(args.name)
+    data = projects.answers(path)
+    if data["stack"] != "react-django":
+        raise ValueError("Expected a react-django project")
+    # Never read or print .env. All runtime commands consume it inside the pod.
+    for recipe in ("up", "migrate", "gen-api", "test", "lint", "build", "host-sync"):
+        print(f"Checking just {recipe}", flush=True)
+        print(run(["just", recipe], path), flush=True)
+    base = data["port_base"]
+    health(base)
+    health(base + 1)
+    with urlopen(f"http://127.0.0.1:{base + 1}/api/openapi.json", timeout=5) as response:
+        if "/api/health" not in json.load(response)["paths"]:
+            raise ValueError("OpenAPI does not expose health")
+    if not (path / "frontend/src/api/schema.d.ts").is_file():
+        raise ValueError("Generated client is missing")
+    run([
+        "uv", "run", "--no-sync", "--project", "backend", "python", "-c",
+        "from django.conf import settings; import django; print(django.__version__)",
+    ], path)
+    if run(["git", "status", "--porcelain"], path):
+        raise ValueError("Review and commit demo changes, including the generated client, first")
+    run(["git", "verify-commit", "HEAD"], path)
+    sha, repo = github(path)
+    evidence = {
+        "inputs": fingerprint(), "project": args.name, "head": sha, "repository": repo,
+        "uid": os.getuid(), "checked_at": datetime.now(timezone.utc).isoformat(),
+        "automated": True,
+        "manual": {key: bool(getattr(args, "confirm_" + key)) for key in MANUAL},
+    }
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+    print("Automated Phase 6 checks passed. Manual checks are user attestations, not automated tests.")
+    verify()
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-django DEMO after private CI and manual checks pass") from error
+    if not isinstance(evidence, dict) or (
+        evidence.get("inputs") != fingerprint()
+        or evidence.get("uid") != os.getuid()
+        or evidence.get("automated") is not True
+    ):
+        raise ValueError("Phase 6 evidence is stale or incomplete; rerun just check-django")
+    if evidence.get("manual") != {key: True for key in MANUAL}:
+        raise ValueError("User confirmation still needed: API reload, browser HMR, host editor imports")
+    path = projects.project(evidence["project"])
+    if projects.answers(path)["stack"] != "react-django":
+        raise ValueError("Checkpoint project is no longer react-django")
+    if run(["git", "status", "--porcelain"], path):
+        raise ValueError("Demo has uncommitted changes")
+    run(["git", "verify-commit", "HEAD"], path)
+    sha, repo = github(path)
+    if sha != evidence.get("head") or repo != evidence.get("repository"):
+        raise ValueError("Demo HEAD/repository changed; rerun the checkpoint")
+    print(
+        f"React/Django checkpoint verified at {evidence['checked_at']}; "
+        "DB/API/proxy, client, migrate/test/lint/build, private CI checked; "
+        "reload/HMR/editor confirmed by user. Factory commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    live = commands.add_parser("check")
+    live.add_argument("name")
+    for key in MANUAL:
+        live.add_argument("--confirm-" + key.replace("_", "-"), action="store_true",
+                          help="User attestation after performing this manual check")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "check":
+            check(args)
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        # Subprocess output may contain diagnostics; never dump process environments.
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 6 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

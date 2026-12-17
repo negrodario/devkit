@@ -43,9 +43,9 @@ def receipt_path():
     return state / "devkit/skeletons.json"
 
 
-def run(command, *, cwd=ROOT, allowed=(0,)):
+def run(command, *, cwd=ROOT, allowed=(0,), **kwargs):
     result = subprocess.run(
-        command, cwd=cwd, capture_output=True, text=True, timeout=180
+        command, cwd=cwd, capture_output=True, text=True, timeout=180, **kwargs
     )
     if result.returncode not in allowed:
         raise RuntimeError(f"Failed: {command[0]}\n{result.stdout}{result.stderr}")
@@ -81,10 +81,30 @@ def render_matrix():
                 raise ValueError("Wrong stack-specific directory layout")
             if (path / "frontend").exists() != (stack != "next-node"):
                 raise ValueError("Wrong conditional frontend layout")
+            if stack == "react-django":
+                for filename in (
+                    "backend/pyproject.toml", "backend/uv.lock",
+                    "frontend/package.json", "frontend/pnpm-lock.yaml",
+                    "frontend/src/api/schema.d.ts",
+                    f"deploy/quadlet/dk-{path.name}-api.container",
+                    f"deploy/quadlet/dk-{path.name}-web.container",
+                ):
+                    if not (path / filename).is_file():
+                        raise ValueError(f"Missing React/Django application file: {filename}")
+            elif (
+                (path / "backend/pyproject.toml").exists()
+                or (path / "frontend/package.json").exists()
+                or len(list((path / "deploy/quadlet").glob("*.container"))) != 1
+            ):
+                raise ValueError("Application files leaked into a deferred stack")
             run(["just", "--fmt", "--check", "--unstable"], cwd=path)
             run(["git", "init", "-q", "-b", "main"], cwd=path)
             run(["git", "add", "-A"], cwd=path)
-            run(["pre-commit", "run", "--all-files"], cwd=path)
+            # Application lint runs after dependency installation in its checkpoint.
+            run(
+                ["pre-commit", "run", "--all-files"], cwd=path,
+                env=dict(os.environ, SKIP="backend-ruff,frontend-lint"),
+            )
             env = dict(os.environ, QUADLET_UNIT_DIRS=str(path / "deploy/quadlet"))
             generated = subprocess.run(
                 ["/usr/libexec/podman/quadlet", "-dryrun", "-user"], env=env,

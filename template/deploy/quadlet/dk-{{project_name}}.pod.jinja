@@ -4,4 +4,8 @@ Description={{ project_name }} development pod
 [Pod]
 PodName=dk-{{ project_name }}
 UserNS=keep-id
+{% if stack == 'react-django' -%}
+PublishPort=127.0.0.1:{{ port_base }}:5173
+PublishPort=127.0.0.1:{{ port_base + 1 }}:8000
+{% endif -%}
 PublishPort=127.0.0.1:{{ port_base + 2 }}:5432

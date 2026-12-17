@@ -2,25 +2,29 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 name := "{{ project_name }}"
 units := env_var_or_default("XDG_CONFIG_HOME", env_var("HOME") / ".config") / "containers/systemd/dk-" + name
+services := "{{ 'db api web' if stack == 'react-django' else 'db' }}"
+allowed := "{{ 'db|api|web|pod' if stack == 'react-django' else 'db|pod' }}"
+ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack == 'react-django' else 'true' }}"
 
 {% raw -%}
 default:
     @just --list
 
-# Install only project-owned units, then wait for the healthy database.
+# Install only project-owned units, then start services in dependency order.
 up:
     @python3 scripts/units.py install {{ quote(units) }}
     systemctl --user daemon-reload
     systemctl --user start dk-{{ name }}-pod.service
-    systemctl --user start dk-{{ name }}-db.service
+    for svc in {{ services }}; do systemctl --user start dk-{{ name }}-$svc.service; done
+    {{ ready }}
 
 down:
     systemctl --user stop dk-{{ name }}-pod.service
 
 restart svc:
-    @case {{ quote(svc) }} in db|pod) ;; *) echo "Expected db or pod" >&2; exit 2;; esac
+    @case {{ quote(svc) }} in {{ allowed }}) ;; *) echo "Unknown service" >&2; exit 2;; esac
     systemctl --user restart dk-{{ name }}-{{ svc }}.service
-    systemctl --user start dk-{{ name }}-db.service
+    for svc in {{ services }}; do systemctl --user start dk-{{ name }}-$svc.service; done
 
 rebuild: down up
 
@@ -32,7 +36,36 @@ db-shell:
 
 db-check:
     podman exec dk-{{ name }}-db psql -v ON_ERROR_STOP=1 -U app -d app -tAc 'select 1'
+{% endraw %}
+{% if stack == 'react-django' -%}
+{% raw -%}
+api := "dk-" + name + "-api"
+web := "dk-" + name + "-web"
 
+migrate:
+    podman exec {{ api }} uv run --no-sync manage.py migrate --noinput
+
+test:
+    podman exec {{ api }} uv run --no-sync pytest
+    podman exec {{ web }} pnpm test
+
+lint:
+    podman exec {{ api }} uv run --no-sync ruff check .
+    podman exec {{ api }} uv run --no-sync ruff format --check .
+    podman exec {{ web }} pnpm lint
+
+build:
+    podman exec {{ web }} pnpm build
+
+gen-api:
+    podman exec {{ web }} pnpm gen:api
+
+# Host-only virtualenv for Mason/basedpyright; runtime remains in /opt/venv.
+host-sync:
+    cd backend && UV_PROJECT_ENVIRONMENT=.venv uv sync --locked
+{% endraw -%}
+{% else -%}
+{% raw -%}
 test:
     pre-commit run --all-files
 
@@ -42,3 +75,4 @@ migrate:
     @echo "No application migrations: this is a Phase 5 PostgreSQL-only skeleton." >&2
     @exit 2
 {% endraw -%}
+{% endif -%}

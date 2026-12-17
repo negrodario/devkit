@@ -1,0 +1,68 @@
+name: {{ 'React Django checks' if stack == 'react-django' else 'Skeleton checks' }}
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+{% if stack == 'react-django' %}
+  application:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:{{ postgres_version }}
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://app:ci-only-password@127.0.0.1:5432/app
+      DJANGO_SECRET_KEY: ci-only-not-for-deployment
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: "{{ python_version }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{ node_version }}"
+      - run: corepack enable
+      - run: uv sync --locked
+        working-directory: backend
+      - run: uv run --no-sync manage.py check && uv run --no-sync manage.py migrate --noinput
+        working-directory: backend
+      - run: uv run --no-sync ruff check . && uv run --no-sync ruff format --check . && uv run --no-sync pytest
+        working-directory: backend
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - name: Check the generated client matches OpenAPI
+        run: |
+          uv run --no-sync manage.py runserver 127.0.0.1:8000 --noreload > /tmp/django.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          python ../scripts/wait.py 8000 8000
+          cd ../frontend
+          pnpm gen:api
+          git diff --exit-code -- src/api/schema.d.ts
+        working-directory: backend
+      - run: pnpm lint && pnpm test && pnpm build
+        working-directory: frontend
+{% endif %}
+  skeleton:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install pre-commit==4.7.0
+      - run: SKIP=backend-ruff,frontend-lint pre-commit run --all-files
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}

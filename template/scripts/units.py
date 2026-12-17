@@ -42,6 +42,21 @@ def install(destination):
         marker.write_text(str(root) + "\n")
     for path in source.iterdir():
         content = path.read_text()
+        # Volume is a raw Quadlet string; the generator quotes it in ExecStart.
+        content = (
+            "\n".join(
+                "Volume="
+                + (
+                    line.removeprefix("Volume=").replace(
+                        "@PROJECT_ROOT@", str(root).replace("%", "%%")
+                    )
+                )
+                if line.startswith("Volume=@PROJECT_ROOT@")
+                else line
+                for line in content.splitlines()
+            )
+            + "\n"
+        )
         # Do not bake a user's home or Copier's rendering destination into templates.
         if path.suffix == ".container":
             env_file = str(root / ".env").replace("%", "%%")

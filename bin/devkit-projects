@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project lifecycle commands for the Phase 5 PostgreSQL-only skeleton."""
+"""Project lifecycle commands for devkit Copier projects."""
 
 import argparse
 from contextlib import contextmanager
@@ -184,10 +184,18 @@ def new(args):
             raise ValueError(f"Project already exists: {destination}")
         if units_path(args.name).exists() or units_path(args.name).is_symlink():
             raise ValueError("A unit directory with this project name already exists")
-        for kind, resource in (
+        expected_resources = [
             ("pod", f"dk-{args.name}"), ("container", f"dk-{args.name}-db"),
             ("volume", f"dk-{args.name}-pgdata"),
-        ):
+        ]
+        if args.stack == "react-django":
+            expected_resources += [
+                ("container", f"dk-{args.name}-{service}") for service in ("api", "web")
+            ] + [
+                ("volume", f"dk-{args.name}-{volume}")
+                for volume in ("venv", "uv-cache", "pnpm-cache")
+            ]
+        for kind, resource in expected_resources:
             if run(
                 ["podman", kind, "exists", resource], capture=True, allowed=(0, 1)
             ).returncode == 0:
@@ -206,7 +214,10 @@ def new(args):
         run(["git", "init", "-b", "main"], cwd=destination)
         install_hook(destination)
     print(f"\nCreated {destination} ({args.stack}); reserved ports {base}–{base + 9}.")
-    print("PostgreSQL-only skeleton. No application code, signed commit, or GitHub repo created.")
+    description = "React/Django application." if args.stack == "react-django" else "PostgreSQL-only skeleton."
+    print(description + " No signed commit or GitHub repo created.")
+    if args.stack == "react-django":
+        print("Before committing, run: just up && just migrate && just host-sync")
     print("\nYOU — review files, then make the signed initial commit:")
     print(f"  cd {shlex.quote(str(destination))}")
     print('  git add -A && git diff --cached --stat')
@@ -264,7 +275,10 @@ def resources(name):
         if (info.get("Labels") or {}).get("io.devkit.root") != str(project(name)):
             raise ValueError("Pod is not owned by this project; review manually")
         # Never remove an unrelated pod that happens to have the same name.
-        if any(item["Name"] not in (f"{pod}-infra", f"{pod}-db") for item in info["Containers"]):
+        expected = {f"{pod}-infra"} | {
+            source.stem for source in (project(name) / "deploy/quadlet").glob("*.container")
+        }
+        if any(item["Name"] not in expected for item in info["Containers"]):
             raise ValueError("Pod has unexpected containers; review manually")
     return pod in state
 
@@ -286,9 +300,10 @@ def remove(args):
             print("Cancelled; nothing changed.")
             return
         if entries:
-            services = [
-                f"dk-{args.name}-db.service", f"dk-{args.name}-pod.service",
-                f"dk-{args.name}-pgdata-volume.service",
+            services = [f"dk-{args.name}-pod.service"] + [
+                source.stem + (("-volume" if source.suffix == ".volume" else "") + ".service")
+                for source in (path / "deploy/quadlet").iterdir()
+                if source.suffix in (".container", ".volume")
             ]
             loaded = [
                 service for service in services
@@ -307,12 +322,13 @@ def remove(args):
             run(["systemctl", "--user", "daemon-reload"])
             run(["systemctl", "--user", "reset-failed", *services], allowed=(0, 1))
         if args.volumes:
-            volume = f"dk-{args.name}-pgdata"
-            present = run(
-                ["podman", "volume", "exists", volume], capture=True, allowed=(0, 1)
-            ).returncode == 0
-            if present:
-                run(["podman", "volume", "rm", volume])
+            for source in (path / "deploy/quadlet").glob(f"dk-{args.name}-*.volume"):
+                volume = source.stem
+                present = run(
+                    ["podman", "volume", "exists", volume], capture=True, allowed=(0, 1)
+                ).returncode == 0
+                if present:
+                    run(["podman", "volume", "rm", volume])
         # Exact validated, non-symlinked child of projects/, after explicit confirmation.
         shutil.rmtree(path)
         print(f"Removed {args.name}.")

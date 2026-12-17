@@ -1,7 +1,33 @@
 # {{ project_name }}
 
+{% if stack == 'react-django' -%}
+React + TypeScript + Vite, Django 5.2 LTS + django-ninja, PostgreSQL 18.
+
+```sh
+just up              # waits for DB, API, and Vite proxy
+just migrate
+just gen-api         # regenerate frontend/src/api/schema.d.ts
+just test
+just lint
+just build
+just host-sync       # backend/.venv for host basedpyright; optional
+```
+
+Open http://127.0.0.1:{{ port_base }} (API: ok).
+API health: http://127.0.0.1:{{ port_base + 1 }}/api/health;
+OpenAPI and docs: `/api/openapi.json` and `/api/docs` on the API port.
+Source is bind-mounted for Django reload and Vite HMR. Keep lockfiles committed.
+The container venv is isolated at `/opt/venv`; frontend node_modules is shared
+with the host. `just restart api` / `just restart web` restarts one service.
+`just rebuild` recreates the pod from units (it does not rebuild base images).
+For host `pnpm gen:api`, use `just gen-api` instead: port 8000 is pod-local.
+
+The generated CI runs PostgreSQL-backed tests, ruff, frontend lint/test/build,
+checks the generated client for drift, and scans for secrets.
+{% else -%}
 **Phase 5 skeleton — {{ stack }}.** Only PostgreSQL is operational. Application
 code and stack-specific checks arrive in Phases 6–8.
+{% endif %}
 
 {% if stack == 'react-rust' -%}
 Backend choice: {{ backend_framework }}.
@@ -17,7 +43,7 @@ just down
 ```
 
 Ports reserved for this project: web {{ port_base }}, API {{ port_base + 1 }},
-database {{ port_base + 2 }} (IPv4 loopback only). Future app containers share the
+database {{ port_base + 2 }} (IPv4 loopback only). App containers share the
 pod and reach PostgreSQL on localhost:5432.
 
 `devkit new` installs mise tools, allows the generated direnv file, initializes

@@ -1,8 +1,22 @@
 # {{ project_name }}
 
+{% if stack == 'react-django' -%}
+Stack: React/TypeScript (Vite, pnpm) + Django 5.2 LTS/django-ninja (uv) + PostgreSQL 18.
+
+- `backend/config/` contains settings and URLs; `backend/core/api.py` defines
+  `/api/health` (SELECT 1), `/api/openapi.json`, and `/api/docs`.
+- `frontend/src/App.tsx` consumes health through Vite's `/api` proxy.
+- Use `just migrate`, `just test`, `just lint`, `just build`, `just gen-api`.
+  Add a typed Ninja Schema/route and backend tests, run `just gen-api`, then
+  use the generated `frontend/src/api/schema.d.ts` types. Never hand-edit them.
+- `just host-sync` creates `backend/.venv` for basedpyright. Container Python
+  uses a separate named volume at `/opt/venv`; node_modules is host-visible.
+- Keep uv.lock and pnpm-lock.yaml committed; runtime installs are locked.
+{% else -%}
 Stack: {{ stack }}. This is a Phase 5, PostgreSQL-only skeleton.
 Application code, migrations, and stack-specific lint/test commands arrive in
 Phases 6–8. Do not claim the application is implemented.
+{% endif %}
 
 - Use `just` for project operations; run `just --list` for available recipes.
 - Never read, print, stage, or edit `.env`. Configuration examples go in

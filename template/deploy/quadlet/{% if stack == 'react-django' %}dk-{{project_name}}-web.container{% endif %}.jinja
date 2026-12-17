@@ -1,0 +1,17 @@
+[Unit]
+Description={{ project_name }} Vite frontend
+Requires=dk-{{ project_name }}-api.service
+After=dk-{{ project_name }}-api.service
+
+[Container]
+ContainerName=dk-{{ project_name }}-web
+Image=ghcr.io/negrodario/devkit-node:{{ node_version }}
+Pod=dk-{{ project_name }}.pod
+WorkingDir=/workspace
+Volume=@PROJECT_ROOT@/frontend:/workspace:Z
+Volume=dk-{{ project_name }}-pnpm-cache.volume:/home/dev/.cache/pnpm
+Exec=sh -c "pnpm install --frozen-lockfile && pnpm dev --host 0.0.0.0 --port 5173"
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=300
