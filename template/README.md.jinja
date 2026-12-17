@@ -67,8 +67,33 @@ The source and node_modules are host-visible for LSPs; the package cache is a
 named volume. Next's output and generated types are ignored. Generated CI
 installs frozen dependencies, migrates PostgreSQL, and runs lint/test/build.
 {% else -%}
-**Phase 5 skeleton — {{ stack }}.** Only PostgreSQL is operational. Application
-code and stack-specific checks arrive in Phases 6–8.
+React + TypeScript + Vite, Rust **{{ backend_framework }}**, SQLx and PostgreSQL 18.
+
+```sh
+just up                 # DB, bacon-run API and Vite; first compile takes longer
+just migrate            # committed SQL migrations (also applied at API startup)
+just gen-api            # frontend/src/api/schema.d.ts from utoipa OpenAPI
+just test
+just lint               # rustfmt, clippy -D warnings, frontend checks
+just build
+just sqlx-prepare       # update backend/.sqlx after query/schema changes
+just sqlx-check         # verify query metadata matches the live database
+just sccache-stats
+```
+
+Open http://127.0.0.1:{{ port_base }}; the page shows **API: ok**.
+API: http://127.0.0.1:{{ port_base + 1 }}/health (SQL SELECT 1).
+`/api/health` is an alias for the shared Vite proxy.
+OpenAPI: `/api-docs/openapi.json`; bundled Swagger UI: `/docs/`.
+Migrations live in `backend/migrations/`; commit them alongside Cargo.lock and
+the generated `.sqlx/` metadata. CI compiles with `SQLX_OFFLINE=true` and no DB
+URL, then runs actual PostgreSQL-backed tests and checks metadata online.
+
+Bacon watches source and restarts the API inside the container; Vite handles
+frontend HMR. Registry, `/opt/target`, sccache and pnpm caches are named volumes.
+Host rust-analyzer uses a separate local target directory, the root toolchain
+pin and direnv's host DATABASE_URL. Launch your editor from the project shell.
+Never copy the container's `/opt/target` path into host configuration.
 {% endif %}
 
 {% if stack == 'react-rust' -%}

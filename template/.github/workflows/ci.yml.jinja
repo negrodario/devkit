@@ -1,4 +1,4 @@
-name: {{ 'React Django checks' if stack == 'react-django' else 'Next.js checks' if stack == 'next-node' else 'Skeleton checks' }}
+name: {{ 'React Django checks' if stack == 'react-django' else 'Next.js checks' if stack == 'next-node' else 'React Rust checks' }}
 on: [push, pull_request]
 
 permissions:
@@ -99,6 +99,56 @@ jobs:
           {{ runner }} start > /tmp/next.log 2>&1 &
           trap 'kill $! || true' EXIT
           python3 ../scripts/next-wait.py 3000 {{ js_runtime }}
+{% elif stack == 'react-rust' %}
+  application:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:{{ postgres_version }}
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U app -d app"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATABASE_URL: postgresql://app:ci-only-password@127.0.0.1:5432/app
+      SQLX_OFFLINE: "true"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{ node_version }}"
+      - run: rustup toolchain install {{ rust_version }} --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all -- --check
+        working-directory: backend
+      - name: Compile with no database URL and committed SQL metadata
+        run: env -u DATABASE_URL cargo build --locked --all-targets
+        working-directory: backend
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: backend
+      - run: cargo test --locked
+        working-directory: backend
+      - run: cargo install sqlx-cli --version 0.9.1 --locked --no-default-features --features postgres,rustls
+      - run: SQLX_OFFLINE=false cargo sqlx prepare --check -- --all-targets --locked
+        working-directory: backend
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - name: Check OpenAPI and generated client
+        run: |
+          cargo run --locked > /tmp/rust-api.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          python3 ../scripts/wait.py 8000 8000
+          cd ../frontend
+          pnpm gen:api
+          git diff --exit-code -- src/api/schema.d.ts
+        working-directory: backend
+      - run: pnpm lint && pnpm test && pnpm build
+        working-directory: frontend
 {% endif %}
   skeleton:
     runs-on: ubuntu-latest
@@ -110,7 +160,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pre-commit==4.7.0
-      - run: SKIP=backend-ruff,frontend-lint,next-lint pre-commit run --all-files
+      - run: SKIP=backend-ruff,frontend-lint,next-lint,rust-fmt,rust-clippy pre-commit run --all-files
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}

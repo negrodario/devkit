@@ -1,0 +1,27 @@
+[package]
+name = "devkit-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[dependencies]
+{% if backend_framework == 'axum' -%}
+axum = "=0.8.9"
+{% else -%}
+actix-web = "=4.24.1"
+{% endif -%}
+dotenvy = "=0.15.7"
+serde = { version = "=1.0.230", features = ["derive"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "macros", "migrate"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
+utoipa = "=6.0.0"
+utoipa-swagger-ui = { version = "=10.0.2", features = ["{{ 'axum' if backend_framework == 'axum' else 'actix-web' }}", "vendored"] }
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+{% if backend_framework == 'axum' -%}
+tower = { version = "=0.5.3", features = ["util"] }
+{% endif -%}

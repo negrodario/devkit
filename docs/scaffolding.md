@@ -2,9 +2,10 @@
 
 Phase 5 originally created **PostgreSQL-only** skeletons. React/Django and
 Next.js now include application code from [Phase 6](react-django.md) and
-[Phase 7](next-node.md); only Rust remains DB-only until Phase 8.
-The skeleton-only operations below apply to Rust projects. Valkey/Caddy remain
-disabled; enabling an unimplemented extra is rejected.
+[Phase 7](next-node.md); [Phase 8](react-rust.md) adds Rust application code too.
+The Phase 5 live checkpoint now explicitly starts only the pod and DB for its
+fresh disposable projects, independently of application dependencies.
+Valkey/Caddy remain disabled; enabling an unimplemented extra is rejected.
 
 ## Create a project
 
@@ -60,16 +61,14 @@ just down
 ```
 
 `just up` copies managed units to the user's Quadlet directory and waits for
-the DB's health notification. Only PostgreSQL is started for Rust skeletons;
-their web/API ports are not published yet. Django and Next.js start application
-services too. The installer resolves `.env` to the actual
+the DB's health notification. All three stacks start their application services.
+The installer resolves `.env` to the actual
 project path, refuses unrelated unit directories/pods, and records ownership
 markers/labels. The raw DB unit's `%h/Coding/dev/projects/...` path is the
 reference factory layout; always install with `just up` to resolve other paths.
 
-`just test` / `just lint` run generic pre-commit checks on tracked files;
-`just migrate` intentionally fails with a clear skeleton-only message.
-Generated CI runs generic hooks and gitleaks, not application tests.
+`just test`, `just lint` and `just migrate` use stack-specific runtime tools.
+Generated CI runs application tests, generic hooks and gitleaks.
 Use `copier update` only after committing the project and template changes;
 versioned release/update testing is still Phase 9 work.
 

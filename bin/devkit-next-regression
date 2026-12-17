@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Refresh unchanged Next.js variants without replacing historical user approvals."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, path):
+    loader = SourceFileLoader(name, str(path))
+    spec = spec_from_loader(loader.name, loader)
+    result = module_from_spec(spec)
+    loader.exec_module(result)
+    return result
+
+
+next_checks = module("next_regression_checks", ROOT / "bin/devkit-next")
+projects = next_checks.projects
+
+
+def receipt_path():
+    return next_checks.receipt_path().with_name("next-regression.json")
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    digest.update(next_checks.fingerprint().encode())
+    digest.update(Path(__file__).read_bytes())
+    return digest.hexdigest()
+
+
+def original_digest():
+    return hashlib.sha256(next_checks.receipt_path().read_bytes()).hexdigest()
+
+
+def normalized(relative, content):
+    if relative == ".github/workflows/ci.yml":
+        # The sole permitted CI difference: skip newly introduced Rust-only hooks.
+        return content.replace(
+            b"SKIP=backend-ruff,frontend-lint,next-lint,rust-fmt,rust-clippy ",
+            b"SKIP=backend-ruff,frontend-lint,next-lint ",
+        )
+    return content
+
+
+def equivalent(old, current):
+    """Fail closed on every non-documentation change, including scripts and CI."""
+    excluded = {".copier-answers.yml", "README.md", "AGENTS.md"}
+
+    def files(root):
+        result = {}
+        for path in root.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("Symlinks are not permitted in regression fixtures")
+            if path.is_file():
+                relative = path.relative_to(root).as_posix()
+                if relative not in excluded:
+                    result[relative] = normalized(relative, path.read_bytes())
+        return result
+
+    before, after = files(old), files(current)
+    if before != after:
+        changed = sorted(
+            name for name in before.keys() | after.keys()
+            if before.get(name) != after.get(name)
+        )
+        raise ValueError(
+            "Next.js runtime/CI inputs changed; fresh user approval is required: "
+            + ", ".join(changed)
+        )
+    digest = hashlib.sha256()
+    for name, content in sorted(after.items()):
+        digest.update(name.encode())
+        digest.update(content)
+    return digest.hexdigest()
+
+
+def historical_caches(destination):
+    """Old fingerprints included ignored Ruff caches; reconstruct exact bytes.
+
+    These caches are not source provenance and are never executed. The signed
+    Git archive supplies all source. The historical verifier must still match
+    the original receipt's exact digest, or refresh fails closed.
+    """
+    added = []
+    for source in (ROOT / "template").rglob(".ruff_cache"):
+        if not source.is_dir() or source.is_symlink():
+            raise ValueError("Unexpected Ruff cache type")
+        for path in source.rglob("*"):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ValueError("Unexpected Ruff cache entry")
+        target = destination / source.relative_to(ROOT)
+        if target.exists():
+            raise ValueError("Ruff cache unexpectedly tracked in historical template")
+        shutil.copytree(source, target)
+        added.append(target)
+    return added
+
+
+def refresh(names):
+    paths = [projects.project(name) for name in names]
+    rows = [projects.answers(path) for path in paths]
+    next_checks.validate_matrix(rows)
+    sha = next_checks.run(["git", "rev-parse", "HEAD"])
+    next_checks.run(["git", "verify-commit", sha])
+    prior_digest = original_digest()
+    with tempfile.TemporaryDirectory(prefix="devkit-next-regression-", dir="/tmp/opencode") as tmp:
+        directory = Path(tmp)
+        historical = directory / "historical"
+        historical.mkdir()
+        archive = subprocess.check_output(["git", "archive", sha], cwd=ROOT)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as handle:
+            handle.extractall(historical, filter="data")
+        caches = historical_caches(historical)
+        old_checks = module("historical_next_checks", historical / "bin/devkit-next")
+        # The original, signed template's verifier must accept the original
+        # receipt, private CI and original demo cleanup before approvals carry.
+        old_checks.verify()
+        for cache in caches:
+            shutil.rmtree(cache)  # Exact temporary copies created above, not user caches.
+        comparisons = []
+        for row in rows:
+            old = directory / "before" / row["project_name"]
+            current = directory / "after" / row["project_name"]
+            data = {
+                key: row[key] for key in ("project_name", "stack", "port_base", "js_runtime", "orm")
+            }
+            for source, destination, draft in (
+                (historical, old, False), (ROOT, current, True),
+            ):
+                command = ["copier", "copy", "--defaults", "--skip-tasks"]
+                if draft:
+                    command.append("--vcs-ref=HEAD")
+                command.extend([str(source), str(destination)])
+                for key, value in data.items():
+                    command.extend(["-d", f"{key}={value}"])
+                next_checks.run(command)
+            comparisons.append(equivalent(old, current))
+        destination = directory / "matrix.json"
+        original_path = next_checks.receipt_path
+        try:
+            next_checks.receipt_path = lambda: destination
+            next_checks.matrix(names)
+            matrix = json.loads(destination.read_text())
+        finally:
+            next_checks.receipt_path = original_path
+    if original_digest() != prior_digest:
+        raise ValueError("Original Phase 7 evidence changed during refresh")
+    evidence = {
+        "inputs": fingerprint(), "uid": os.getuid(),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "historical_signed_template": sha, "original_receipt_sha256": prior_digest,
+        "runtime_comparisons": comparisons, "matrix": matrix,
+        "prior_user_checks_retained": True,
+    }
+    target = receipt_path()
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(target)
+    print("PASS: four unchanged runtime variants regression-tested; original Phase 7 receipt preserved.")
+    print("Prior user HMR approvals and signed/private CI retained, not newly asserted.")
+    print("YOU — remove only these disposable regression projects and volumes:")
+    for name in names:
+        print(f"  devkit rm {name} --volumes")
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("No current supplemental Next.js regression evidence") from error
+    if (
+        not isinstance(evidence, dict) or evidence.get("inputs") != fingerprint()
+        or evidence.get("uid") != os.getuid()
+        or evidence.get("original_receipt_sha256") != original_digest()
+        or evidence.get("prior_user_checks_retained") is not True
+        or not re.fullmatch(r"[0-9a-f]{40}", evidence.get("historical_signed_template", ""))
+    ):
+        raise ValueError("Supplemental Next.js regression evidence is stale or incomplete")
+    comparisons = evidence.get("runtime_comparisons")
+    if not isinstance(comparisons, list) or len(comparisons) != 4 or any(
+        not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in comparisons
+    ):
+        raise ValueError("Missing runtime equivalence checks")
+    matrix = evidence["matrix"]
+    if matrix.get("automated") is not True or matrix.get("inputs") != next_checks.fingerprint():
+        raise ValueError("Supplemental Next.js matrix is stale or incomplete")
+    next_checks.validate_matrix(matrix["projects"])
+    prior = json.loads(next_checks.receipt_path().read_text())
+    if prior.get("hmr_confirmed_by_user") is not True or not isinstance(prior.get("signed_default"), dict):
+        raise ValueError("Original Phase 7 user/CI evidence is incomplete")
+    for row in matrix["projects"]:
+        name = row["project_name"]
+        path, units = projects.project(name), projects.units_path(name)
+        if path.exists() or units.exists() or units.is_symlink():
+            raise ValueError(f"Finish regression cleanup: devkit rm {name} --volumes")
+        for kind, suffix in (
+            ("pod", ""), ("container", "-infra"), ("container", "-db"),
+            ("container", "-api"), ("volume", "-pgdata"), ("volume", "-js-cache"),
+        ):
+            result = subprocess.run(
+                ["podman", kind, "exists", f"dk-{name}{suffix}"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if result.returncode != 1:
+                raise ValueError("Next.js regression resources remain or cannot be checked")
+    next_checks.run(["git", "verify-commit", evidence["historical_signed_template"]])
+    default = prior["signed_default"]
+    next_checks.github(default["repository"], default["head"])
+    print(
+        f"Next.js regression verified at {evidence['checked_at']}; four runtime-equivalent "
+        "variants retested and cleaned; original user HMR approval and signed/private CI "
+        "retained from verified historical evidence, not newly asserted."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    live = commands.add_parser("refresh")
+    live.add_argument("names", nargs=4)
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "refresh":
+            refresh(args.names)
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Next.js regression failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

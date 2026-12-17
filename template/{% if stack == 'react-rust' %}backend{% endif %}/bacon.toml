@@ -1,0 +1,8 @@
+default_job = "run-long"
+
+[jobs.run-long]
+command = ["cargo", "run", "--locked"]
+need_stdout = true
+background = false
+on_change_strategy = "kill_then_restart"
+watch = ["src", "migrations", "Cargo.toml", "Cargo.lock"]

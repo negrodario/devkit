@@ -25,7 +25,7 @@ export default function App() {
 
   return (
     <main>
-      <h1>React + Django</h1>
+      <h1>React + {{ 'Django' if stack == 'react-django' else 'Rust' }}</h1>
       <p role="status">
         API: {failed ? "unavailable" : (health?.status ?? "loading")}
       </p>

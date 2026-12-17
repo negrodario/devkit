@@ -1,0 +1,123 @@
+{% if backend_framework == 'axum' -%}
+use axum::{Json, extract::State, http::StatusCode};
+{% else -%}
+use actix_web::{HttpResponse, web};
+{% endif -%}
+use sqlx::PgPool;
+
+use crate::db;
+
+#[utoipa::path(
+    get,
+    path = "/health",
+    responses(
+        (status = 200, description = "Database ready", body = db::Health),
+        (status = 503, description = "Database unavailable", body = db::Health)
+    )
+)]
+{% if backend_framework == 'axum' -%}
+pub async fn health(State(pool): State<PgPool>) -> (StatusCode, Json<db::Health>) {
+    let body = db::health(&pool).await;
+    let status = if body.db {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body))
+}
+{% else -%}
+pub async fn health(pool: web::Data<PgPool>) -> HttpResponse {
+    let body = db::health(pool.get_ref()).await;
+    if body.db {
+        HttpResponse::Ok().json(body)
+    } else {
+        HttpResponse::ServiceUnavailable().json(body)
+    }
+}
+{% endif %}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+{% if backend_framework == 'axum' %}    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+
+    async fn request(pool: PgPool, uri: &str) -> (StatusCode, serde_json::Value) {
+        let response = crate::routes::app(pool)
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn health_route_and_proxy_alias() {
+        let pool = db::connect().await.unwrap();
+        for uri in ["/health", "/api/health"] {
+            let (status, body) = request(pool.clone(), uri).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, serde_json::json!({"status": "ok", "db": true}));
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_database_returns_503() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://unused:private@localhost/unused")
+            .unwrap();
+        pool.close().await;
+        let (status, body) = request(pool, "/health").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({"status": "unavailable", "db": false})
+        );
+    }
+{% else %}    use actix_web::{App, test};
+
+    #[actix_web::test]
+    async fn health_route_and_proxy_alias() {
+        let pool = db::connect().await.unwrap();
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool))
+                .configure(crate::routes::configure),
+        )
+        .await;
+        for uri in ["/health", "/api/health"] {
+            let response =
+                test::call_service(&app, test::TestRequest::get().uri(uri).to_request()).await;
+            assert_eq!(response.status(), 200);
+            let body: serde_json::Value = test::read_body_json(response).await;
+            assert_eq!(body, serde_json::json!({"status": "ok", "db": true}));
+        }
+    }
+
+    #[actix_web::test]
+    async fn unavailable_database_returns_503() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://unused:private@localhost/unused")
+            .unwrap();
+        pool.close().await;
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool))
+                .configure(crate::routes::configure),
+        )
+        .await;
+        let response =
+            test::call_service(&app, test::TestRequest::get().uri("/health").to_request()).await;
+        assert_eq!(response.status(), 503);
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"status": "unavailable", "db": false})
+        );
+    }
+{% endif -%}
+}

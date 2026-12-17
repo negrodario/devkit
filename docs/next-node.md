@@ -196,3 +196,27 @@ pass for unchanged `demo-dj`, retaining its previously recorded user attestation
 Phase 5 checks pass using fresh DB-only skeletons `gate7-axum` and `gate7-actix`;
 their user-confirmed deletion and resource cleanup are verified; Phase 5 PASS.
 Doctor reports Phase 7 PASS; factory commit/push is tracked separately by Phase 2.
+
+## Later-phase regression refresh
+
+Phase 8 changes shared factory inputs without changing Next's application.
+`just refresh-next FIRST SECOND THIRD FOURTH` uses four **fresh disposable**
+Next.js projects (one per runtime/ORM). It verifies the original Phase 7
+receipt using the signed historical template, compares historical/current
+rendered files, then reruns the complete automated matrix.
+
+The comparison fails on any runtime, dependency, script, config or CI change.
+Only README/AGENTS text, Copier source metadata and the specific addition of
+Rust-only hook IDs to the generic CI skip list are exempt. A changed runtime
+requires fresh user approval instead of silently carrying the old approval.
+The historical fingerprint also included ignored Ruff-cache bytes; exact
+temporary copies reconstruct that digest before verification. They are neither
+executed nor treated as signed source, and are excluded from rendering.
+
+Supplemental evidence is stored separately in `next-regression.json`, beside
+the unchanged original `next.json`. It records new automated checks and retained
+historical user approval, **not newly performed user HMR checks**. The existing
+private default CI is reverified. User-confirmed deletion of all four new
+regression projects/data is required before doctor accepts this supplement.
+No new signed demo commit or GitHub repository is required for byte-equivalent
+runtime inputs. Missing/changed historical evidence fails closed.

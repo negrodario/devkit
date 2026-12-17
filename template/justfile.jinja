@@ -2,9 +2,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 name := "{{ project_name }}"
 units := env_var_or_default("XDG_CONFIG_HOME", env_var("HOME") / ".config") / "containers/systemd/dk-" + name
-services := "{{ 'db api web' if stack == 'react-django' else 'db api' if stack == 'next-node' else 'db' }}"
-allowed := "{{ 'db|api|web|pod' if stack == 'react-django' else 'db|api|pod' if stack == 'next-node' else 'db|pod' }}"
-ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack == 'react-django' else 'python3 scripts/next-wait.py ' ~ port_base ~ ' ' ~ js_runtime if stack == 'next-node' else 'true' }}"
+services := "{{ 'db api web' if stack != 'next-node' else 'db api' }}"
+allowed := "{{ 'db|api|web|pod' if stack != 'next-node' else 'db|api|pod' }}"
+ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack != 'next-node' else 'python3 scripts/next-wait.py ' ~ port_base ~ ' ' ~ js_runtime }}"
 
 {% raw -%}
 default:
@@ -87,13 +87,36 @@ build:
 {% endraw -%}
 {% else -%}
 {% raw -%}
-test:
-    pre-commit run --all-files
-
-lint: test
+api := "dk-" + name + "-api"
+web := "dk-" + name + "-web"
 
 migrate:
-    @echo "No application migrations: this is a Phase 5 PostgreSQL-only skeleton." >&2
-    @exit 2
+    podman exec {{ api }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" sqlx migrate run'
+
+test:
+    podman exec {{ api }} cargo test --locked
+    podman exec {{ web }} pnpm test
+
+lint:
+    podman exec {{ api }} cargo fmt --all -- --check
+    podman exec {{ api }} cargo clippy --locked --all-targets -- -D warnings
+    podman exec {{ web }} pnpm lint
+
+build:
+    podman exec {{ api }} cargo build --locked
+    podman exec {{ web }} pnpm build
+
+gen-api:
+    podman exec {{ web }} pnpm gen:api
+
+# SQLX_OFFLINE=false applies only here; runtime builds and CI use committed metadata.
+sqlx-prepare:
+    podman exec {{ api }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" SQLX_OFFLINE=false cargo sqlx prepare -- --all-targets --locked'
+
+sqlx-check:
+    podman exec {{ api }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" SQLX_OFFLINE=false cargo sqlx prepare --check -- --all-targets --locked'
+
+sccache-stats:
+    podman exec {{ api }} sccache --show-stats
 {% endraw -%}
 {% endif -%}

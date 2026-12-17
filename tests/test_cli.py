@@ -88,6 +88,34 @@ class CliTests(unittest.TestCase):
         result = subprocess.run(["bash", "-n", str(CLI)], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_doctor_discovers_phase_functions_instead_of_a_stale_phase_limit(self):
+        script = """
+source "$1" help >/dev/null
+for phase in {0..8}; do
+    eval "phase_$phase() { DETAIL=stub; return 0; }"
+done
+if [[ "$2" == fail ]]; then
+    phase_8() { DETAIL=blocked; return 1; }
+fi
+doctor
+"""
+        for outcome, code, status in (("pass", 0, "PASS"), ("fail", 1, "FAIL")):
+            with self.subTest(outcome=outcome):
+                result = subprocess.run(
+                    ["bash", "-c", script, "doctor-test", str(CLI), outcome],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertRegex(
+                    result.stdout, rf"(?m)^ 8  {status}  Template: react-rust$"
+                )
+                self.assertRegex(
+                    result.stdout, r"(?m)^ 9  TODO  Scaffold image, GHCR, CI$"
+                )
+
     def test_executable(self):
         self.assertTrue(os.access(CLI, os.X_OK))
 

@@ -1,0 +1,49 @@
+mod config;
+mod db;
+mod error;
+mod routes;
+
+use error::AppError;
+
+{% if backend_framework == 'axum' -%}
+#[tokio::main]
+async fn main() -> Result<(), AppError> {
+    if std::env::args().any(|arg| arg == "--openapi") {
+        routes::print_openapi();
+        return Ok(());
+    }
+    dotenvy::dotenv().ok();
+    config::init_tracing();
+    let pool = db::connect().await?;
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
+    tracing::info!("API listening on port 8000");
+    axum::serve(listener, routes::app(pool))
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c().await.ok();
+        })
+        .await?;
+    Ok(())
+}
+{% else -%}
+#[actix_web::main]
+async fn main() -> Result<(), AppError> {
+    if std::env::args().any(|arg| arg == "--openapi") {
+        routes::print_openapi();
+        return Ok(());
+    }
+    dotenvy::dotenv().ok();
+    config::init_tracing();
+    let pool = db::connect().await?;
+    tracing::info!("API listening on port 8000");
+    actix_web::HttpServer::new(move || {
+        actix_web::App::new()
+            .app_data(actix_web::web::Data::new(pool.clone()))
+            .configure(routes::configure)
+    })
+    .workers(2)
+    .bind(("0.0.0.0", 8000))?
+    .run()
+    .await?;
+    Ok(())
+}
+{% endif -%}

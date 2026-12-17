@@ -193,6 +193,19 @@ phase_6() {
 phase_7() {
     local output
     if ! output="$(python3 "$ROOT/bin/devkit-next" verify 2>&1)"; then
+        local original="$output"
+        if ! output="$(python3 "$ROOT/bin/devkit-next-regression" verify 2>&1)"; then
+            fail "$original
+$output"
+            return 1
+        fi
+    fi
+    DETAIL="$output"
+}
+
+phase_8() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-rust" verify 2>&1)"; then
         fail "$output"
         return 1
     fi
@@ -219,7 +232,7 @@ doctor() {
     for phase in "${!labels[@]}"; do
         label="${labels[$phase]}"
         DETAIL=""
-        if (( phase > 7 )); then
+        if ! declare -F "phase_$phase" >/dev/null; then
             status="TODO"
             DETAIL="Not implemented."
         elif "phase_$phase"; then

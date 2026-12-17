@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Phase 8 matrix, measured bacon reload, user completion and read-only gate."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+from http.client import HTTPException
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, filename):
+    loader = SourceFileLoader(name, str(ROOT / filename))
+    spec = spec_from_loader(loader.name, loader)
+    result = module_from_spec(spec)
+    loader.exec_module(result)
+    return result
+
+
+projects = module("rust_projects", "bin/devkit-projects")
+next_checks = module("rust_shared_checks", "bin/devkit-next")
+django_checks = module("rust_github_checks", "bin/devkit-django")
+
+
+def run(command, cwd=ROOT):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=1800,
+    ).strip()
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [
+        ROOT / filename for filename in (
+            "copier.yml", "bin/devkit-projects", "bin/devkit-rust",
+            "bin/devkit-next", "bin/devkit-django",
+        )
+    ]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "devkit/rust.json"
+
+
+def save(evidence):
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+
+
+def validate(rows):
+    if not isinstance(rows, list) or len(rows) != 2 or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Provide exactly two Rust variants")
+    if {row.get("backend_framework") for row in rows} != {"axum", "actix"}:
+        raise ValueError("Expected axum and actix exactly once")
+    for row in rows:
+        projects.validate_name(row["project_name"])
+        base = row["port_base"]
+        if row.get("stack") != "react-rust" or type(base) is not int or not 20000 <= base <= 60990 or base % 10:
+            raise ValueError("Invalid Rust matrix entry")
+    if rows[0]["project_name"] == rows[1]["project_name"] or rows[0]["port_base"] == rows[1]["port_base"]:
+        raise ValueError("Rust matrix names and port blocks must be distinct")
+
+
+def load():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-rust AXUM ACTIX first") from error
+    if not isinstance(evidence, dict) or (
+        evidence.get("inputs") != fingerprint() or evidence.get("uid") != os.getuid()
+        or evidence.get("automated") is not True
+    ):
+        raise ValueError("Phase 8 evidence is stale or incomplete; rerun just check-rust")
+    validate(evidence.get("projects"))
+    return evidence
+
+
+def health(port, status="ok"):
+    with urlopen(f"http://127.0.0.1:{int(port)}/health", timeout=5) as response:
+        return json.load(response) == {"status": status, "db": True}
+
+
+def wait_health(port, status="ok"):
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            if health(port, status):
+                return
+        except (OSError, HTTPException, ValueError):
+            pass
+        time.sleep(0.25)
+    raise ValueError(f"Rust API did not recover with status {status}")
+
+
+def reload_probe(path, port):
+    """Temporarily edit only the expected generated route; always restore it."""
+    target = path / "backend/src/routes/health.rs"
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("Expected a regular generated health route")
+    original = target.read_text()
+    needles = [
+        "let body = db::health(&pool).await;",
+        "let body = db::health(pool.get_ref()).await;",
+    ]
+    needle = next((text for text in needles if original.count(text) == 1), None)
+    if needle is None:
+        raise ValueError("Health route changed; review before running the reload probe")
+    probe = original.replace(
+        needle, needle.replace("let body", "let mut body") + '\n    body.status = "reload-probe";', 1
+    )
+    start = time.monotonic()
+    try:
+        target.write_text(probe)
+        wait_health(port, "reload-probe")
+        elapsed = round(time.monotonic() - start, 3)
+    finally:
+        if target.read_text() != probe:
+            raise ValueError("Health source changed during probe; refusing to overwrite it")
+        target.write_text(original)
+        wait_health(port)
+    return elapsed
+
+
+def matrix(names):
+    paths = [projects.project(name) for name in names]
+    rows = [projects.answers(path) for path in paths]
+    validate(rows)
+    for path, row in zip(paths, rows, strict=True):
+        for recipe in ("up", "migrate", "gen-api", "sqlx-prepare", "sqlx-check", "test", "lint", "build"):
+            print(f"{path.name}: just {recipe}", flush=True)
+            print(run(["just", recipe], path), flush=True)
+        # Prove offline query compilation independently of live DB credentials.
+        print(run([
+            "podman", "exec", f"dk-{path.name}-api", "env",
+            "-u", "DATABASE_URL", "-u", "DATABASE_URL_CONTAINER",
+            "SQLX_OFFLINE=true", "cargo", "check", "--locked", "--all-targets",
+        ]), flush=True)
+        port = row["port_base"] + 1
+        if not health(port):
+            raise ValueError("Rust database-backed health failed")
+        with urlopen(f"http://127.0.0.1:{port}/api-docs/openapi.json", timeout=10) as response:
+            if "/health" not in json.load(response)["paths"]:
+                raise ValueError("Rust OpenAPI does not expose /health")
+        with urlopen(f"http://127.0.0.1:{port}/docs/", timeout=10) as response:
+            if "swagger-ui" not in response.read().decode().lower():
+                raise ValueError("Swagger UI is missing")
+        next_checks.hydration(row["port_base"])
+        row["reload_seconds"] = reload_probe(path, port)
+        row["source"] = next_checks.snapshot(path)
+        print(f"{path.name}: bacon reload {row['reload_seconds']}s (warm target <15s)", flush=True)
+    save({
+        "inputs": fingerprint(), "uid": os.getuid(), "automated": True,
+        "checked_at": datetime.now(timezone.utc).isoformat(), "projects": rows,
+        "manual": {"web_hmr": False, "editor": False},
+    })
+    print("PASS: both frameworks healthy; migrations, tests/lint/build, OpenAPI, SQLx offline and bacon reload checked.")
+    print("YOU — verify browser HMR in both demos and host rust-analyzer, then sign/push Axum privately.")
+    print("Keep both demos until just complete-rust AXUM --confirm-web-hmr --confirm-editor succeeds.")
+
+
+def complete(name, web_hmr, editor):
+    if not web_hmr or not editor:
+        raise ValueError("User confirmation required for browser HMR and host rust-analyzer")
+    evidence = load()
+    default = None
+    for row in evidence["projects"]:
+        path = projects.project(row["project_name"])
+        if projects.answers(path) != {
+            key: value for key, value in row.items() if key not in ("source", "reload_seconds")
+        } or next_checks.snapshot(path) != row["source"]:
+            raise ValueError("Rust matrix source/answers changed; restore test edits or rerun the matrix")
+        if path.name == name and row["backend_framework"] == "axum":
+            default = path
+    if default is None:
+        raise ValueError("Default must be the verified Axum project")
+    if run(["git", "status", "--porcelain"], default):
+        raise ValueError("Review and commit the Axum demo first")
+    run(["git", "verify-commit", "HEAD"], default)
+    sha, repository = django_checks.github(default)
+    evidence.update(
+        manual={"web_hmr": True, "editor": True},
+        signed_default={"project": name, "head": sha, "repository": repository},
+        completed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    save(evidence)
+    actix = next(row["project_name"] for row in evidence["projects"] if row["backend_framework"] == "actix")
+    print("PASS: Axum signed/private green CI verified; manual checks confirmed by user.")
+    print(f"YOU — remove only the disposable Actix demo: devkit rm {actix} --volumes")
+    print("Keep the Axum demo for later editor/acceptance checks.")
+
+
+def verify():
+    evidence = load()
+    if evidence.get("manual") != {"web_hmr": True, "editor": True} or not isinstance(evidence.get("signed_default"), dict):
+        raise ValueError("Finish manual checks/private CI and run just complete-rust")
+    default = evidence["signed_default"]
+    for row in evidence["projects"]:
+        path = projects.project(row["project_name"])
+        if row["backend_framework"] == "axum":
+            if path.name != default["project"] or next_checks.snapshot(path) != row["source"]:
+                raise ValueError("Verified Axum source changed")
+            if run(["git", "status", "--porcelain"], path):
+                raise ValueError("Axum demo has uncommitted changes")
+            run(["git", "verify-commit", "HEAD"], path)
+            sha, repository = django_checks.github(path)
+            if sha != default["head"] or repository != default["repository"]:
+                raise ValueError("Axum HEAD/repository changed")
+        else:
+            units = projects.units_path(path.name)
+            if path.exists() or units.exists() or units.is_symlink():
+                raise ValueError(f"Finish cleanup with devkit rm {path.name} --volumes")
+            for kind, suffix in (
+                ("pod", ""), ("container", "-infra"), ("container", "-db"),
+                ("container", "-api"), ("container", "-web"), ("volume", "-pgdata"),
+                ("volume", "-cargo"), ("volume", "-target"), ("volume", "-sccache"),
+                ("volume", "-pnpm-cache"),
+            ):
+                result = subprocess.run(
+                    ["podman", kind, "exists", f"dk-{path.name}{suffix}"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                if result.returncode != 1:
+                    raise ValueError("Actix checkpoint resources remain or cannot be checked")
+    print(
+        f"Rust matrix verified at {evidence['checked_at']}; both frameworks, SQLx offline, "
+        "measured bacon reload, private Axum CI and Actix cleanup checked; "
+        "browser HMR/editor confirmed by user. Factory commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    live = commands.add_parser("matrix")
+    live.add_argument("names", nargs=2)
+    finish = commands.add_parser("complete")
+    finish.add_argument("name")
+    finish.add_argument("--confirm-web-hmr", action="store_true")
+    finish.add_argument("--confirm-editor", action="store_true")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "matrix":
+            matrix(args.names)
+        elif args.command == "complete":
+            complete(args.name, args.confirm_web_hmr, args.confirm_editor)
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 8 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

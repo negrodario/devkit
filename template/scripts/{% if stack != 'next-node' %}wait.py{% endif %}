@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 def wait(web, api):
     pending = {int(web), int(api)}
-    deadline = time.monotonic() + 240
+    deadline = time.monotonic() + 900
     while pending and time.monotonic() < deadline:
         for port in pending.copy():
             try:

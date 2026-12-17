@@ -7,15 +7,30 @@ repos:
       - id: check-toml
       - id: end-of-file-fixer
       - id: trailing-whitespace
-{% if stack == 'react-django' %}
+{% if stack != 'next-node' %}
   - repo: local
     hooks:
+{% if stack == 'react-django' %}
       - id: backend-ruff
         name: backend ruff
         entry: bash -c 'cd backend && uv run --locked ruff check . && uv run --locked ruff format --check .'
         language: system
         pass_filenames: false
         files: ^backend/.*\.py$
+{% else %}
+      - id: rust-fmt
+        name: Rust formatting
+        entry: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+        language: system
+        pass_filenames: false
+        files: ^backend/.*\.rs$
+      - id: rust-clippy
+        name: Rust clippy (offline SQL metadata)
+        entry: bash -c 'SQLX_OFFLINE=true cargo clippy --manifest-path backend/Cargo.toml --locked --all-targets -- -D warnings'
+        language: system
+        pass_filenames: false
+        files: ^backend/
+{% endif %}
       - id: frontend-lint
         name: frontend eslint, TypeScript and Prettier
         entry: pnpm --dir frontend lint

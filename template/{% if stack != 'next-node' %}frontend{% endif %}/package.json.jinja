@@ -10,7 +10,7 @@
     "test": "vitest run",
     "lint": "eslint . && tsc --noEmit && prettier --check .",
     "format": "prettier --write .",
-    "gen:api": "openapi-typescript http://127.0.0.1:8000/api/openapi.json -o src/api/schema.d.ts"
+    "gen:api": "openapi-typescript http://127.0.0.1:8000/{{ 'api/openapi.json' if stack == 'react-django' else 'api-docs/openapi.json' }} -o src/api/schema.d.ts"
   },
   "dependencies": {
     "react": "19.3.1",

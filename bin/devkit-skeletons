@@ -116,19 +116,26 @@ def render_matrix():
                     runtime == "bun" and orm == "prisma"
                 ):
                     raise ValueError("Wrong Bun/Prisma bundling compatibility configuration")
-            elif (
-                (path / "backend/pyproject.toml").exists()
-                or (path / "frontend/package.json").exists()
-                or len(list((path / "deploy/quadlet").glob("*.container"))) != 1
-            ):
-                raise ValueError("Application files leaked into a deferred stack")
+            else:
+                for filename in (
+                    "rust-toolchain.toml", "backend/Cargo.toml", "backend/Cargo.lock",
+                    "backend/src/main.rs", "backend/src/routes/health.rs",
+                    "frontend/package.json", "frontend/pnpm-lock.yaml",
+                    "frontend/src/api/schema.d.ts",
+                ):
+                    if not (path / filename).is_file():
+                        raise ValueError(f"Missing React/Rust application file: {filename}")
+                if not list((path / "backend/.sqlx").glob("query-*.json")):
+                    raise ValueError("Missing SQLx offline metadata")
+                if data["backend_framework"] != options["backend_framework"]:
+                    raise ValueError("Rust framework answer does not match input")
             run(["just", "--fmt", "--check", "--unstable"], cwd=path)
             run(["git", "init", "-q", "-b", "main"], cwd=path)
             run(["git", "add", "-A"], cwd=path)
             # Application lint runs after dependency installation in its checkpoint.
             run(
                 ["pre-commit", "run", "--all-files"], cwd=path,
-                env=dict(os.environ, SKIP="backend-ruff,frontend-lint,next-lint"),
+                env=dict(os.environ, SKIP="backend-ruff,frontend-lint,next-lint,rust-fmt,rust-clippy"),
             )
             env = dict(os.environ, QUADLET_UNIT_DIRS=str(path / "deploy/quadlet"))
             generated = subprocess.run(
@@ -199,7 +206,11 @@ def check(names):
     try:
         for path in paths:
             started.append(path)
-            run(["just", "up"], cwd=path)
+            # Phase 5 isolates shared DB orchestration; application startup is
+            # exercised by the stack-specific checkpoints after installing deps.
+            run(["python3", "scripts/units.py", "install", str(projects.units_path(path.name))], cwd=path)
+            run(["systemctl", "--user", "daemon-reload"])
+            run(["systemctl", "--user", "start", f"dk-{path.name}-pod", f"dk-{path.name}-db"])
             run(["systemctl", "--user", "is-active", f"dk-{path.name}-pod", f"dk-{path.name}-db"])
             run(["podman", "healthcheck", "run", f"dk-{path.name}-db"])
             if run(["just", "db-check"], cwd=path).stdout.strip() != "1":

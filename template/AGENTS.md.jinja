@@ -27,9 +27,21 @@ Runtime: {{ js_runtime }}. ORM: {{ orm }}.
   is reserved but not published. Container `DEVKIT_CONTAINER=1` selects
   DATABASE_URL_CONTAINER; host/CI use DATABASE_URL.
 {% else -%}
-Stack: {{ stack }}. This is a Phase 5, PostgreSQL-only skeleton.
-Application code, migrations, and stack-specific lint/test commands arrive in
-Phases 6–8. Do not claim the application is implemented.
+Stack: React/TypeScript (Vite, pnpm) + Rust {{ backend_framework }} + PostgreSQL 18.
+
+- Shared backend: `backend/src/{config,db,error}.rs`; framework wiring is in
+  `main.rs` and `routes/`. Health: `/health` (also `/api/health` for Vite);
+  OpenAPI: `/api-docs/openapi.json`; Swagger UI: `/docs/`.
+- Use `just migrate`, `just test`, `just lint`, `just build`, `just gen-api`.
+- Commit SQL migrations and `backend/.sqlx/` metadata. After changing queries or
+  schema, run `just migrate`, `just sqlx-prepare`, `just sqlx-check`.
+  CI compiles with `SQLX_OFFLINE=true`; do not hand-edit generated query metadata.
+- Bacon runs inside the API container, with cargo registry, target and sccache
+  volumes. Do not install bacon/cargo-watch/sccache on the host.
+- Host rust-analyzer uses the pinned root `rust-toolchain.toml`, host `target/`
+  and direnv's host `DATABASE_URL`; containers use `DATABASE_URL_CONTAINER`.
+  No `.cargo/config.toml` setting should redirect host builds to `/opt/target`.
+- Keep Cargo.lock, frontend/pnpm-lock.yaml and the generated typed client committed.
 {% endif %}
 
 - Use `just` for project operations; run `just --list` for available recipes.

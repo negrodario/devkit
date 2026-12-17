@@ -122,6 +122,19 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("backend_framework=actix", command)
         self.assertEqual(command.count("-d"), 4)
 
+    def test_rust_answers_require_and_preserve_valid_framework(self):
+        path = self.make_project()
+        source = path / ".copier-answers.yml"
+        for framework in ("axum", "actix"):
+            source.write_text(
+                "project_name: sample\nstack: react-rust\nport_base: 20000\n"
+                f"backend_framework: {framework}\n"
+            )
+            self.assertEqual(projects.answers(path)["backend_framework"], framework)
+        source.write_text("project_name: sample\nstack: react-rust\nport_base: 20000\n")
+        with self.assertRaisesRegex(ValueError, "Rust framework"):
+            projects.answers(path)
+
     def test_existing_directory_blocks_new_before_any_external_calls(self):
         self.make_project()
         args = projects.parser().parse_args(
@@ -153,6 +166,27 @@ class ProjectTests(unittest.TestCase):
             self.assertTrue(
                 all(call.args[0][0] == "podman" for call in runner.call_args_list)
             )
+
+    def test_rust_cache_collision_blocks_rendering(self):
+        args = projects.parser().parse_args(
+            ["new", "react-rust", "sample", "--no-github"]
+        )
+        for suffix in ("cargo", "target", "sccache", "pnpm-cache"):
+            with (
+                self.subTest(suffix=suffix),
+                patch.object(
+                    projects,
+                    "run",
+                    side_effect=lambda command, **kwargs: SimpleNamespace(
+                        returncode=0 if command[-1] == f"dk-sample-{suffix}" else 1
+                    ),
+                ),
+                patch.object(projects, "allocate_port") as allocate,
+                patch.object(projects, "units_path", return_value=self.root / "absent"),
+            ):
+                with self.assertRaisesRegex(ValueError, "existing volume"):
+                    projects.new(args)
+                allocate.assert_not_called()
 
     def test_stack_specific_options_are_validated_before_side_effects(self):
         args = projects.parser().parse_args(
@@ -232,6 +266,35 @@ class ProjectTests(unittest.TestCase):
                 },
             )
         self.assertFalse(path.exists())
+
+    def test_rust_removal_deletes_only_declared_runtime_volumes(self):
+        path = self.make_project()
+        (path / ".copier-answers.yml").write_text(
+            "project_name: sample\nstack: react-rust\nport_base: 20000\n"
+            "backend_framework: axum\n"
+        )
+        suffixes = ("pgdata", "cargo", "target", "sccache", "pnpm-cache")
+        for suffix in suffixes:
+            (path / f"deploy/quadlet/dk-sample-{suffix}.volume").write_text(
+                "[Volume]\n"
+            )
+        with (
+            patch.object(
+                projects, "validate_units", return_value=(self.root / "absent", [])
+            ),
+            patch.object(projects, "resources", return_value=False),
+            patch.object(
+                projects, "run", return_value=SimpleNamespace(returncode=0)
+            ) as run,
+            patch("builtins.input", return_value="sample"),
+        ):
+            projects.remove(projects.parser().parse_args(["rm", "sample", "--volumes"]))
+        removed = {
+            call.args[0][-1]
+            for call in run.call_args_list
+            if call.args[0][:3] == ["podman", "volume", "rm"]
+        }
+        self.assertEqual(removed, {f"dk-sample-{suffix}" for suffix in suffixes})
 
     def test_unmarked_units_cannot_be_removed(self):
         path = self.make_project()

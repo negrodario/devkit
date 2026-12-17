@@ -84,7 +84,7 @@ def answers(path):
         raise ValueError(f"Refusing symlinked answers: {source}")
     values = {}
     for line in source.read_text().splitlines():
-        match = re.fullmatch(r"(project_name|stack|port_base|js_runtime|orm):\s*(.*?)\s*", line)
+        match = re.fullmatch(r"(project_name|stack|port_base|js_runtime|orm|backend_framework):\s*(.*?)\s*", line)
         if not match:
             continue
         key, value = match.groups()
@@ -106,6 +106,8 @@ def answers(path):
     if values["stack"] == "next-node":
         if values.get("js_runtime") not in ("node", "bun") or values.get("orm") not in ("drizzle", "prisma"):
             raise ValueError(f"Invalid Next.js runtime/ORM in {source}")
+    if values["stack"] == "react-rust" and values.get("backend_framework") not in ("axum", "actix"):
+        raise ValueError(f"Invalid Rust framework in {source}")
     return values
 
 
@@ -191,12 +193,15 @@ def new(args):
             ("pod", f"dk-{args.name}"), ("container", f"dk-{args.name}-db"),
             ("volume", f"dk-{args.name}-pgdata"),
         ]
-        if args.stack == "react-django":
+        if args.stack in ("react-django", "react-rust"):
             expected_resources += [
                 ("container", f"dk-{args.name}-{service}") for service in ("api", "web")
             ] + [
                 ("volume", f"dk-{args.name}-{volume}")
-                for volume in ("venv", "uv-cache", "pnpm-cache")
+                for volume in (
+                    ("venv", "uv-cache", "pnpm-cache") if args.stack == "react-django"
+                    else ("cargo", "target", "sccache", "pnpm-cache")
+                )
             ]
         elif args.stack == "next-node":
             expected_resources += [
@@ -224,13 +229,15 @@ def new(args):
     description = {
         "react-django": "React/Django application.",
         "next-node": "Next.js application.",
-        "react-rust": "PostgreSQL-only skeleton.",
+        "react-rust": "React/Rust application.",
     }[args.stack]
     print(description + " No signed commit or GitHub repo created.")
     if args.stack == "react-django":
         print("Before committing, run: just up && just migrate && just host-sync")
     elif args.stack == "next-node":
         print("Before committing, run: just up && just migrate && just test && just lint")
+    else:
+        print("Before committing, run: just up && just gen-api && just test && just lint && just sqlx-prepare")
     print("\nYOU — review files, then make the signed initial commit:")
     print(f"  cd {shlex.quote(str(destination))}")
     print('  git add -A && git diff --cached --stat')

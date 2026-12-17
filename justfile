@@ -62,3 +62,15 @@ check-next first second third fourth:
 # Confirm browser HMR and the default demo's signed/private green CI before cleanup.
 complete-next name *flags:
     python3 bin/devkit-next complete {{ quote(name) }} {{ flags }}
+
+# Exercise Axum/Actix, including measured bacon reload and SQLx offline metadata.
+check-rust first second:
+    python3 bin/devkit-rust matrix {{ quote(first) }} {{ quote(second) }}
+
+# Record actual user browser/editor confirmation and verify signed/private Axum CI.
+complete-rust name *flags:
+    python3 bin/devkit-rust complete {{ quote(name) }} {{ flags }}
+
+# Retest unchanged Next runtimes while preserving original Phase 7 user evidence.
+refresh-next first second third fourth:
+    python3 bin/devkit-next-regression refresh {{ quote(first) }} {{ quote(second) }} {{ quote(third) }} {{ quote(fourth) }}

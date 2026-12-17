@@ -1,0 +1,21 @@
+[Unit]
+Description={{ project_name }} Rust API ({{ backend_framework }})
+Requires=dk-{{ project_name }}-db.service
+After=dk-{{ project_name }}-db.service
+
+[Container]
+ContainerName=dk-{{ project_name }}-api
+Image=ghcr.io/negrodario/devkit-rust:{{ rust_version.rsplit('.', 1)[0] }}
+Pod=dk-{{ project_name }}.pod
+WorkingDir=/workspace
+Volume=@PROJECT_ROOT@/backend:/workspace:Z
+Volume=dk-{{ project_name }}-cargo.volume:/home/dev/.cargo
+Volume=dk-{{ project_name }}-target.volume:/opt/target
+Volume=dk-{{ project_name }}-sccache.volume:/home/dev/.cache/sccache
+EnvironmentFile=@PROJECT_ROOT@/.env
+Environment=DEVKIT_CONTAINER=1 SQLX_OFFLINE=true CARGO_BUILD_JOBS=4
+Exec=bacon --headless run-long
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=900

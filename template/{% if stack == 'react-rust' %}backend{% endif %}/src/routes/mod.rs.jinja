@@ -1,0 +1,52 @@
+mod health;
+
+{% if backend_framework == 'axum' -%}
+use sqlx::PgPool;
+{% endif -%}
+use utoipa::OpenApi;
+use utoipa_swagger_ui::SwaggerUi;
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Devkit API", version = "0.1.0"),
+    paths(health::health),
+    components(schemas(crate::db::Health))
+)]
+pub struct ApiDoc;
+
+pub fn print_openapi() {
+    println!(
+        "{}",
+        ApiDoc::openapi()
+            .to_pretty_json()
+            .expect("OpenAPI serialization")
+    );
+}
+
+{% if backend_framework == 'axum' -%}
+pub fn app(pool: PgPool) -> axum::Router {
+    axum::Router::new()
+        .route("/health", axum::routing::get(health::health))
+        // Alias lets both React stacks share the Vite proxy and health display.
+        .route("/api/health", axum::routing::get(health::health))
+        .merge(SwaggerUi::new("/docs").url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .with_state(pool)
+}
+{% else -%}
+pub fn configure(cfg: &mut actix_web::web::ServiceConfig) {
+    cfg.route("/health", actix_web::web::get().to(health::health))
+        .route("/api/health", actix_web::web::get().to(health::health))
+        .service(SwaggerUi::new("/docs/{_:.*}").url("/api-docs/openapi.json", ApiDoc::openapi()));
+}
+{% endif %}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openapi_exposes_health() {
+        let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        assert!(doc["paths"]["/health"]["get"].is_object());
+        assert!(doc["components"]["schemas"]["Health"].is_object());
+    }
+}
