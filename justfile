@@ -22,15 +22,15 @@ check:
     git diff --check
     python3 -m unittest discover -s tests -v
 
-# Build all four local images with latest, date, and runtime tags.
+# Build all five local images with latest, date, and runtime tags.
 build-images:
     python3 bin/devkit-images build all
 
-# Build one image (base is built first for language images).
+# Build one image (base is built first for language/scaffold images).
 build name:
     python3 bin/devkit-images build {{ quote(name) }}
 
-# Run the Phase 3 runtime and keep-id checks and save local evidence.
+# Run the Phase 3/9 runtime and keep-id checks and save local evidence.
 check-images:
     python3 bin/devkit-images check
 
@@ -38,10 +38,11 @@ check-images:
 check-pgtest:
     python3 bin/devkit-pgtest check
 
-# GHCR publishing arrives in Phase 9.
+# Push the five current images/tags to GHCR; requires `podman login ghcr.io` first.
+# CI (.github/workflows/images.yml) does this automatically on pushes to main
+# and on the weekly schedule; this is a manual fallback.
 push-images:
-    @echo "Not implemented: image publishing arrives in Phase 9." >&2
-    @exit 2
+    python3 bin/devkit-images push
 
 # Render all seven question variants and validate shared files and Quadlets.
 test-templates:
@@ -74,3 +75,11 @@ complete-rust name *flags:
 # Retest unchanged Next runtimes while preserving original Phase 7 user evidence.
 refresh-next first second third fourth:
     python3 bin/devkit-next-regression refresh {{ quote(first) }} {{ quote(second) }} {{ quote(third) }} {{ quote(fourth) }}
+
+# Dependency-free smoke render of all three stacks through the scaffold image.
+render-scaffold:
+    python3 bin/devkit-scaffold render
+
+# Live Phase 9 checkpoint: scaffold render, public GHCR images, green push CI.
+check-scaffold:
+    python3 bin/devkit-scaffold check

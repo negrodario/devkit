@@ -23,8 +23,10 @@ manually; a new random password must not silently be paired with old DB data.
 During development, the source is the local factory checkout (`--local` is
 accepted but already the default). Copier uses `--vcs-ref=HEAD`, including local
 draft changes. Copier may make an internal temporary draft snapshot; it does
-not commit to the factory or project repositories. The released GitHub source
-becomes the default in Phase 9.
+not commit to the factory or project repositories. Phase 9 adds a zero-host-deps
+image route through `ghcr.io/negrodario/devkit-scaffold`
+(see [scaffold.md](scaffold.md)); switching `devkit new`'s own default source to
+a tagged public GitHub release is a later follow-up, not part of that checkpoint.
 Draft snapshot commit IDs are temporary: use disposable projects while the
 factory is dirty. Create real, updateable projects from a clean committed
 factory checkout; a draft snapshot is not a published template version.
@@ -70,7 +72,8 @@ reference factory layout; always install with `just up` to resolve other paths.
 `just test`, `just lint` and `just migrate` use stack-specific runtime tools.
 Generated CI runs application tests, generic hooks and gitleaks.
 Use `copier update` only after committing the project and template changes;
-versioned release/update testing is still Phase 9 work.
+versioned release/update testing remains a follow-up after Phase 9
+(see [scaffold.md](scaffold.md)).
 
 ```sh
 devkit list

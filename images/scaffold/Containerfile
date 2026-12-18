@@ -1,0 +1,24 @@
+ARG UV_VERSION
+ARG BASE_IMAGE
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+FROM ${BASE_IMAGE}
+ARG COPIER_VERSION
+
+LABEL org.opencontainers.image.title="devkit-scaffold"
+
+USER root
+COPY --from=uv /uv /uvx /usr/local/bin/
+COPY copier.yml /opt/devkit/copier.yml
+COPY template/ /opt/devkit/template/
+COPY images/scaffold/entrypoint.sh /usr/local/bin/devkit-scaffold
+RUN chmod 0755 /usr/local/bin/devkit-scaffold \
+    && install -d -o dev -g dev /opt/uv-tools /home/dev/.cache/uv /out
+ENV UV_TOOL_DIR=/opt/uv-tools \
+    UV_TOOL_BIN_DIR=/opt/uv-tools/bin \
+    UV_CACHE_DIR=/home/dev/.cache/uv \
+    UV_LINK_MODE=copy \
+    PATH=/opt/uv-tools/bin:$PATH
+USER dev
+RUN uv tool install "copier==${COPIER_VERSION}"
+WORKDIR /out
+ENTRYPOINT ["tini", "--", "/usr/local/bin/devkit-scaffold"]

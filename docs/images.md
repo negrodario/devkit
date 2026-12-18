@@ -29,9 +29,12 @@ All image names start with `ghcr.io/negrodario/devkit-`. Each build adds:
 | node | `latest`, UTC `YYYYMMDD`, `24` |
 | python | `latest`, UTC `YYYYMMDD`, `3.14` |
 | rust | `latest`, UTC `YYYYMMDD`, `1.100` |
+| scaffold | `latest`, UTC `YYYYMMDD`, Copier version (e.g. `9.19.1`) |
 
 Labels record the public source URL, runtime line, build date, and an input
-fingerprint. Publishing and weekly rebuilds remain Phase 9 work.
+fingerprint. The scaffold image, public GHCR publishing, and weekly rebuilds
+are implemented in [Phase 9](scaffold.md); this document still describes the
+Phase 3 local-only checkpoint below.
 
 ## Runtime layout
 
@@ -43,6 +46,7 @@ The base includes Git, curl, CA certificates, and a checksum-verified just binar
 | node | Node, Corepack, pinned default pnpm, Bun/bunx | `/home/dev/.cache/corepack`, `/home/dev/.cache/pnpm` |
 | python | uv/uvx, managed Python under `/opt/python` | `/home/dev/.cache/uv`, `/opt/venv` |
 | rust | rustup minimal + clippy/rustfmt, bacon, cargo-watch, sccache, sqlx-cli | `/home/dev/.cargo`, `/home/dev/.cache/sccache`, `/opt/target` |
+| scaffold | Copier (pinned), the root `copier.yml` and `template/` baked in at `/opt/devkit` | `/home/dev/.cache/uv`; `/out` is the expected bind-mount target, not `/workspace` |
 
 pnpm uses the project's `packageManager` field when present. Corepack and pnpm
 cache directories are below `/home/dev/.cache`; pnpm's global configuration
@@ -82,7 +86,10 @@ input fingerprint, and host UID/GID. Doctor only inspects images and reads this
 receipt; it never starts containers or writes evidence. Rebuild and rerun checks
 after changing image inputs. After retagging/replacing images, rerun checks.
 Historical date tags remain; only the three tags for the current build are
-required by the gate.
+required by the gate. The shared input fingerprint also covers `copier.yml`
+and every file under `template/`, since the scaffold image bakes them in;
+changing either invalidates all five images' recorded evidence, not only
+scaffold's, by the same existing all-images fingerprint design.
 
 The final signed commit/push is a **YOU** step. Review the changes, then run:
 

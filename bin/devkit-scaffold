@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Phase 9 scaffold image smoke render, GHCR/CI checkpoint and read-only gate."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ("ci.yml", "images.yml")
+
+
+def module(name, filename):
+    loader = SourceFileLoader(name, str(ROOT / filename))
+    spec = spec_from_loader(loader.name, loader)
+    result = module_from_spec(spec)
+    loader.exec_module(result)
+    return result
+
+
+images = module("scaffold_images", "bin/devkit-images")
+
+
+def run(command, *, cwd=ROOT, timeout=120):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=timeout
+    ).strip()
+
+
+def fingerprint():
+    # devkit-images.fingerprint() already covers versions.env, every
+    # Containerfile, the scaffold entrypoint, copier.yml and template/.
+    digest = hashlib.sha256()
+    digest.update(images.fingerprint().encode())
+    paths = [Path(__file__).resolve()] + [ROOT / ".github/workflows" / name for name in WORKFLOWS]
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "devkit/scaffold.json"
+
+
+def save(evidence):
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+
+
+def smoke_render(stack, name, options):
+    with tempfile.TemporaryDirectory(prefix="devkit-scaffold-render-", dir="/tmp/opencode") as tmp:
+        command = [
+            "podman", "run", "--rm", "--pull=never", "--userns=keep-id", "-v", f"{tmp}:/out:Z",
+            images.image("scaffold"), "new", stack, name, "--port-base", "29990",
+        ]
+        for flag, value in options.items():
+            command.extend([f"--{flag}", value])
+        run(command)
+        rendered = Path(tmp) / name
+        if rendered.is_symlink() or not rendered.is_dir():
+            raise ValueError(f"Scaffold image did not render {name}")
+        answers = (rendered / ".copier-answers.yml").read_text()
+        if f"stack: {stack}" not in answers:
+            raise ValueError(f"Rendered {name} answers do not match the requested stack")
+        if (rendered / ".env").exists() or not (rendered / ".env.example").is_file():
+            raise ValueError("Image route must render only the environment example")
+        if (rendered / ".git").exists():
+            raise ValueError("Image route must not initialize a repository")
+        expected = {
+            "react-django": "backend/pyproject.toml",
+            "next-node": "app/package.json",
+            "react-rust": "backend/Cargo.toml",
+        }[stack]
+        if not (rendered / expected).is_file():
+            raise ValueError(f"Missing {stack} application file: {expected}")
+    print(f"PASS render: {stack} via devkit-scaffold", flush=True)
+
+
+def render():
+    for stack, name, options in (
+        ("react-django", "scaffold-smoke-dj", {}),
+        ("next-node", "scaffold-smoke-nn", {}),
+        ("react-rust", "scaffold-smoke-rs", {}),
+    ):
+        smoke_render(stack, name, options)
+    return 3
+
+
+def registry_inventory(versions):
+    """Unauthenticated skopeo inspect: success alone proves public visibility."""
+    result = {}
+    for name in images.NAMES:
+        reference = f"docker://{images.image(name)}"
+        data = json.loads(run(["skopeo", "inspect", reference], timeout=60))
+        labels = data.get("Labels") or {}
+        if labels.get("org.opencontainers.image.source") != images.SOURCE:
+            raise ValueError(f"{name}: public GHCR image is missing the source label")
+        if labels.get("io.devkit.inputs") != images.fingerprint():
+            raise ValueError(f"{name}: public GHCR image inputs do not match the current template")
+        tag = images.language_tag(name, versions)
+        for expected in (images.image(name, "latest"), images.image(name, tag)):
+            reference = f"docker://{expected}"
+            run(["skopeo", "inspect", reference], timeout=60)
+        result[name] = data["Digest"]
+    return result
+
+
+def workflow_green(sha):
+    for workflow in WORKFLOWS:
+        runs = json.loads(run([
+            "gh", "run", "list", "--repo", "negrodario/devkit", "--commit", sha,
+            "--workflow", workflow, "--event", "push", "--limit", "1",
+            "--json", "headSha,status,conclusion",
+        ], timeout=60))
+        if not runs or runs[0] != {"headSha": sha, "status": "completed", "conclusion": "success"}:
+            raise ValueError(f"Latest push run of {workflow} for {sha} is not green yet")
+
+
+def check():
+    render()
+    versions = images.pins()
+    digests = registry_inventory(versions)
+    sha = run(["git", "rev-parse", "HEAD"])
+    if run(["git", "status", "--porcelain"]):
+        raise ValueError("Commit and push the factory before recording the Phase 9 checkpoint")
+    workflow_green(sha)
+    evidence = {
+        "inputs": fingerprint(), "uid": os.getuid(), "head": sha, "digests": digests,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save(evidence)
+    print(
+        "PASS: scaffold image renders all three stacks; all five GHCR images are "
+        "public and current; latest push CI (ci.yml, images.yml) is green."
+    )
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-scaffold after pushing main and GHCR publish CI is green") from error
+    if not isinstance(evidence, dict) or evidence.get("inputs") != fingerprint() or evidence.get("uid") != os.getuid():
+        raise ValueError("Phase 9 evidence is stale; rerun just check-scaffold")
+    sha = run(["git", "rev-parse", "HEAD"])
+    if sha != evidence.get("head"):
+        raise ValueError("Factory HEAD changed since the Phase 9 checkpoint; rerun just check-scaffold")
+    if run(["git", "status", "--porcelain"]):
+        raise ValueError("Factory working tree has uncommitted changes")
+    versions = images.pins()
+    if registry_inventory(versions) != evidence.get("digests"):
+        raise ValueError("Public GHCR images changed since the Phase 9 checkpoint")
+    workflow_green(sha)
+    print(
+        f"Scaffold checkpoint verified at {evidence['checked_at']}; render, public GHCR "
+        "images and green push CI (ci.yml, images.yml) checked. Factory commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("render", help="local smoke render of all three stacks; no network")
+    commands.add_parser("check", help="live checkpoint; requires a pushed main and green GHCR/CI")
+    commands.add_parser("verify", help="read-only re-check of the saved Phase 9 evidence")
+    args = parser.parse_args()
+    try:
+        if args.command == "render":
+            render()
+        elif args.command == "check":
+            check()
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 9 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

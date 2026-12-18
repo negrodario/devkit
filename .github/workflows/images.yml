@@ -1,0 +1,28 @@
+name: Build and publish images
+on:
+  push:
+    branches: [main]
+    paths:
+      - "images/**"
+      - "copier.yml"
+      - "template/**"
+      - ".github/workflows/images.yml"
+  schedule:
+    # Weekly rebuild so Debian/Node/Python patch releases stay current.
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y podman
+      - run: python3 bin/devkit-images build all
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: python3 bin/devkit-images push

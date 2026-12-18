@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify Phase 3 images without evaluating the versions file as shell."""
+"""Build, push and verify Phase 3/9 images without evaluating the versions file as shell."""
 
 import argparse
 from datetime import datetime, timezone
@@ -16,7 +16,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "ghcr.io/negrodario"
 SOURCE = "https://github.com/negrodario/devkit"
-NAMES = ("base", "node", "python", "rust")
+NAMES = ("base", "node", "python", "rust", "scaffold")
+# scaffold bakes in the root template; its build context/Containerfile differ.
+WORKDIR = {"scaffold": "/out"}
+ENTRYPOINT = {"scaffold": ["tini", "--", "/usr/local/bin/devkit-scaffold"]}
 
 
 def pins():
@@ -39,7 +42,17 @@ def fingerprint():
     digest = hashlib.sha256()
     paths = [ROOT / "images/versions.env", Path(__file__).resolve()]
     paths.extend(ROOT / "images" / name / "Containerfile" for name in NAMES)
+    paths.append(ROOT / "images/scaffold/entrypoint.sh")
+    # The scaffold image bakes in the root template; include its real inputs.
+    paths.append(ROOT / "copier.yml")
+    paths.extend(
+        sorted(
+            path for path in (ROOT / "template").rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts
+        )
+    )
     for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
@@ -51,6 +64,8 @@ def image(name, tag="latest"):
 def language_tag(name, versions):
     if name == "base":
         return versions["DEBIAN_VERSION"].removesuffix("-slim")
+    if name == "scaffold":
+        return versions["COPIER_VERSION"]
     version = versions[f"{name.upper()}_VERSION"]
     return ".".join(version.split(".")[:2]) if name == "rust" else version
 
@@ -59,10 +74,18 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, text=True, **kwargs)
 
 
+def build_inputs(name):
+    """Build context and Containerfile path; scaffold bakes in the root template."""
+    if name == "scaffold":
+        return ROOT, ROOT / "images/scaffold/Containerfile"
+    return ROOT / "images" / name, ROOT / "images" / name / "Containerfile"
+
+
 def build(names, versions):
     date = datetime.now(timezone.utc).strftime("%Y%m%d")
     for name in names:
-        command = ["podman", "build", "--pull=missing"]
+        context, containerfile = build_inputs(name)
+        command = ["podman", "build", "--pull=missing", "--file", str(containerfile)]
         for key, value in versions.items():
             command.extend(["--build-arg", f"{key}={value}"])
         command.extend(["--build-arg", f"BASE_IMAGE={image('base')}"])
@@ -75,7 +98,7 @@ def build(names, versions):
             command.extend(["--label", f"{key}={value}"])
         for tag in ("latest", date, language_tag(name, versions)):
             command.extend(["--tag", image(name, tag)])
-        command.append(str(ROOT / "images" / name))
+        command.append(str(context))
         run(command)
 
 
@@ -99,9 +122,9 @@ def inventory(versions):
         date = labels.get("io.devkit.build-date", "")
         if not re.fullmatch(r"\d{8}", date):
             raise ValueError(f"{name}: missing build date")
-        if config.get("User") != "dev" or config.get("WorkingDir") != "/workspace":
-            raise ValueError(f"{name}: expected USER dev and WORKDIR /workspace")
-        if config.get("Entrypoint") != ["tini", "--"]:
+        if config.get("User") != "dev" or config.get("WorkingDir") != WORKDIR.get(name, "/workspace"):
+            raise ValueError(f"{name}: expected USER dev and WORKDIR {WORKDIR.get(name, '/workspace')}")
+        if config.get("Entrypoint") != ENTRYPOINT.get(name, ["tini", "--"]):
             raise ValueError(f"{name}: expected tini entrypoint")
         tags = data.get("RepoTags") or []
         for tag in ("latest", date, language_tag(name, versions)):
@@ -117,8 +140,10 @@ def receipt_path():
 
 
 def runtime(name, command):
+    # Override each image's own entrypoint (tini, or scaffold's wrapper) for
+    # these one-shot version/smoke checks.
     output = run(
-        ["podman", "run", "--rm", "--pull=never", image(name), "sh", "-ec", command],
+        ["podman", "run", "--rm", "--pull=never", "--entrypoint", "sh", image(name), "-ec", command],
         capture_output=True,
     ).stdout.strip()
     print(f"{name}: {output}", flush=True)
@@ -128,6 +153,23 @@ def runtime(name, command):
 def require_version(output, prefix, version):
     if not re.search(rf"(?m)^{re.escape(prefix + version)}(?:[.\s]|$)", output):
         raise ValueError(f"Expected {prefix}{version} in output:\n{output}")
+
+
+def scaffold_smoke_render():
+    with tempfile.TemporaryDirectory(prefix="devkit-scaffold-", dir="/tmp/opencode") as tmp:
+        run(
+            ["podman", "run", "--rm", "--pull=never", "--userns=keep-id", "-v", f"{tmp}:/out:Z",
+             image("scaffold"), "new", "react-django", "smoke", "--port-base", "20000"]
+        )
+        rendered = Path(tmp) / "smoke"
+        for filename in (
+            "backend/pyproject.toml", "frontend/package.json",
+            "deploy/quadlet/dk-smoke-db.container", ".env.example",
+        ):
+            if not (rendered / filename).is_file():
+                raise ValueError(f"Scaffold image smoke render missing {filename}")
+        if (rendered / ".env").exists():
+            raise ValueError("Scaffold image must not create a private .env")
 
 
 def check(versions):
@@ -182,6 +224,13 @@ def check(versions):
         ("sqlx-cli ", "SQLX_CLI_VERSION"),
     ):
         require_version(output, prefix, versions[key])
+    output = runtime(
+        "scaffold",
+        'copier --version; test -f /opt/devkit/copier.yml; '
+        'test -d /opt/devkit/template; test "$PWD" = /out',
+    )
+    require_version(output, "copier ", versions["COPIER_VERSION"])
+    scaffold_smoke_render()
     # A dedicated temporary directory avoids relabeling the whole /tmp/opencode.
     with tempfile.TemporaryDirectory(prefix="devkit-owner-", dir="/tmp/opencode") as tmp:
         run(
@@ -204,7 +253,7 @@ def check(versions):
         json.dump(evidence, handle, indent=2)
         temporary = Path(handle.name)
     temporary.replace(path)
-    print("PASS: four images × three tags; runtime versions and keep-id ownership verified.")
+    print(f"PASS: {len(NAMES)} images × three tags; runtime versions and keep-id ownership verified.")
 
 
 def verify(versions):
@@ -219,9 +268,22 @@ def verify(versions):
     if any(evidence.get(key) != value for key, value in expected.items()):
         raise ValueError("Image verification is stale; run just check-images")
     print(
-        "Four images × three tags; versions and keep-id verified "
+        f"{len(NAMES)} images × three tags; versions and keep-id verified "
         f"at {evidence['checked_at']}. Signed commit/push checked by Phase 2."
     )
+
+
+def push(versions):
+    """Push every current tag to GHCR. Requires an existing `podman login ghcr.io`;
+    this script never authenticates on its own."""
+    inventory(versions)
+    pushed = []
+    for name in NAMES:
+        data = inspect(image(name))
+        for tag in data.get("RepoTags") or []:
+            run(["podman", "push", tag])
+            pushed.append(tag)
+    print(f"PASS: pushed {len(pushed)} tags across {len(NAMES)} images to {REGISTRY}.")
 
 
 def main():
@@ -231,6 +293,7 @@ def main():
     builder.add_argument("name", choices=(*NAMES, "all"))
     commands.add_parser("check")
     commands.add_parser("verify", help="read-only metadata and saved runtime evidence")
+    commands.add_parser("push", help="push every current tag to GHCR; requires an existing podman login")
     args = parser.parse_args()
     try:
         versions = pins()
@@ -241,6 +304,8 @@ def main():
             build(names, versions)
         elif args.command == "check":
             check(versions)
+        elif args.command == "push":
+            push(versions)
         else:
             verify(versions)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

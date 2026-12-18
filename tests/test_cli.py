@@ -91,7 +91,7 @@ class CliTests(unittest.TestCase):
     def test_doctor_discovers_phase_functions_instead_of_a_stale_phase_limit(self):
         script = """
 source "$1" help >/dev/null
-for phase in {0..8}; do
+for phase in {0..9}; do
     eval "phase_$phase() { DETAIL=stub; return 0; }"
 done
 if [[ "$2" == fail ]]; then
@@ -113,7 +113,10 @@ doctor
                     result.stdout, rf"(?m)^ 8  {status}  Template: react-rust$"
                 )
                 self.assertRegex(
-                    result.stdout, r"(?m)^ 9  TODO  Scaffold image, GHCR, CI$"
+                    result.stdout, r"(?m)^ 9  PASS  Scaffold image, GHCR, CI$"
+                )
+                self.assertRegex(
+                    result.stdout, r"(?m)^10  TODO  Docs \+ editor integration$"
                 )
 
     def test_executable(self):

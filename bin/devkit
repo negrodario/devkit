@@ -212,6 +212,15 @@ phase_8() {
     DETAIL="$output"
 }
 
+phase_9() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-scaffold" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(

@@ -1,0 +1,27 @@
+name: Factory checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install just (pinned, matches images/versions.env)
+        run: |
+          version="$(grep '^JUST_VERSION=' images/versions.env | cut -d= -f2)"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/casey/just/releases/download/${version}/just-${version}-x86_64-unknown-linux-musl.tar.gz" \
+            -o /tmp/just.tar.gz
+          sudo tar -C /usr/local/bin -xzf /tmp/just.tar.gz just
+      - name: Install Copier and pre-commit (pinned, match docs/chezmoi.md)
+        run: pip install --disable-pip-version-check "copier==9.19.1" "pre-commit==4.7.0"
+      - name: Ensure Podman's Quadlet generator is present
+        run: sudo apt-get update && sudo apt-get install -y podman
+      - run: just check
+      - run: just test-templates
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -26,6 +26,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(images.language_tag("node", self.versions), "24")
         self.assertEqual(images.language_tag("python", self.versions), "3.14")
         self.assertEqual(images.language_tag("rust", self.versions), "1.100")
+        self.assertEqual(images.language_tag("scaffold", self.versions), "9.19.1")
 
     def test_pin_parser_rejects_shell_and_duplicates(self):
         for content in ("NODE_VERSION=$(id)\n", "X=1\nX=2\n", "export X=1\n"):
@@ -40,9 +41,11 @@ class ImageTests(unittest.TestCase):
             images, "run", side_effect=lambda command: calls.append(command)
         ):
             images.build(images.NAMES, self.versions)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         for name, call in zip(images.NAMES, calls):
+            context, containerfile = images.build_inputs(name)
             self.assertEqual(call[:3], ["podman", "build", "--pull=missing"])
+            self.assertEqual(call[3:5], ["--file", str(containerfile)])
             self.assertEqual(call.count("--tag"), 3)
             self.assertIn(images.image(name), call)
             self.assertIn(
@@ -50,15 +53,23 @@ class ImageTests(unittest.TestCase):
             )
             self.assertIn("RUST_VERSION=1.100.1", call)
             self.assertIn(f"BASE_IMAGE={images.image('base')}", call)
-            self.assertEqual(call[-1], str(ROOT / "images" / name))
+            self.assertEqual(call[-1], str(context))
+
+    def test_build_inputs_scaffold_uses_root_context(self):
+        context, containerfile = images.build_inputs("scaffold")
+        self.assertEqual(context, ROOT)
+        self.assertEqual(containerfile, ROOT / "images/scaffold/Containerfile")
+        context, containerfile = images.build_inputs("node")
+        self.assertEqual(context, ROOT / "images/node")
+        self.assertEqual(containerfile, ROOT / "images/node/Containerfile")
 
     def metadata(self, name):
         return {
             "Id": f"sha256:{name}",
             "Config": {
                 "User": "dev",
-                "WorkingDir": "/workspace",
-                "Entrypoint": ["tini", "--"],
+                "WorkingDir": images.WORKDIR.get(name, "/workspace"),
+                "Entrypoint": images.ENTRYPOINT.get(name, ["tini", "--"]),
                 "Labels": {
                     "org.opencontainers.image.source": images.SOURCE,
                     "io.devkit.inputs": images.fingerprint(),
@@ -136,6 +147,40 @@ class ImageTests(unittest.TestCase):
                     images.verify(self.versions)
                 runner.assert_not_called()
 
+    def test_push_requires_current_inventory_and_pushes_every_tag(self):
+        ids = {name: name for name in images.NAMES}
+        pushed = []
+        data_by_name = {
+            name: {
+                "RepoTags": [
+                    images.image(name, tag)
+                    for tag in (
+                        "latest",
+                        "20261216",
+                        images.language_tag(name, self.versions),
+                    )
+                ]
+            }
+            for name in images.NAMES
+        }
+        with (
+            patch.object(images, "inventory", return_value=ids),
+            patch.object(
+                images,
+                "inspect",
+                side_effect=lambda ref: data_by_name[
+                    ref.rsplit("/devkit-", 1)[1].split(":")[0]
+                ],
+            ),
+            patch.object(
+                images, "run", side_effect=lambda command: pushed.append(command)
+            ),
+        ):
+            images.push(self.versions)
+        self.assertEqual(len(pushed), 3 * len(images.NAMES))
+        for command in pushed:
+            self.assertEqual(command[:2], ["podman", "push"])
+
     def test_invalid_build_name_has_no_side_effects(self):
         result = subprocess.run(
             ["python3", str(ROOT / "bin/devkit-images"), "build", "../bad"],
@@ -166,6 +211,7 @@ class ImageTests(unittest.TestCase):
                 ("sccache ", "SCCACHE_VERSION"),
                 ("sqlx-cli ", "SQLX_CLI_VERSION"),
             ],
+            "scaffold": [("copier ", "COPIER_VERSION")],
         }
         return "\n".join(prefix + self.versions[key] for prefix, key in keys[name])
 
@@ -181,6 +227,7 @@ class ImageTests(unittest.TestCase):
                 patch.object(images, "inventory", return_value=ids),
                 patch.object(images, "receipt_path", return_value=path),
                 patch.object(images, "runtime", side_effect=self.runtime_output),
+                patch.object(images, "scaffold_smoke_render"),
                 patch.object(images, "run", side_effect=ownership_run),
             ):
                 images.check(self.versions)
