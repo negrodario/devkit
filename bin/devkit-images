@@ -303,13 +303,17 @@ def verify(versions):
 
 
 def push(versions):
-    """Push every current tag to GHCR. Requires an existing `podman login ghcr.io`;
+    """Push every current GHCR tag. Requires an existing `podman login ghcr.io`;
     this script never authenticates on its own."""
     inventory(versions)
     pushed = []
     for name in NAMES:
         data = inspect(image(name))
         for tag in data.get("RepoTags") or []:
+            # `base` also carries the local-only LOCAL_BASE alias (never a
+            # real registry); only push tags under our GHCR namespace.
+            if not tag.startswith(f"{REGISTRY}/devkit-{name}:"):
+                continue
             run(["podman", "push", tag])
             pushed.append(tag)
     print(f"PASS: pushed {len(pushed)} tags across {len(NAMES)} images to {REGISTRY}.")

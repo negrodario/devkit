@@ -237,6 +237,42 @@ class ImageTests(unittest.TestCase):
         for command in pushed:
             self.assertEqual(command[:2], ["podman", "push"])
 
+    def test_push_skips_the_local_only_base_alias(self):
+        ids = {name: name for name in images.NAMES}
+        pushed = []
+        data_by_name = {
+            name: {
+                "RepoTags": [
+                    images.image(name, tag)
+                    for tag in (
+                        "latest",
+                        "20261216",
+                        images.language_tag(name, self.versions),
+                    )
+                ]
+            }
+            for name in images.NAMES
+        }
+        # Reproduces the bug: `build()` also tags LOCAL_BASE onto "base",
+        # so its RepoTags carry a local-only reference that is not pushable.
+        data_by_name["base"]["RepoTags"].append(images.LOCAL_BASE)
+        with (
+            patch.object(images, "inventory", return_value=ids),
+            patch.object(
+                images,
+                "inspect",
+                side_effect=lambda ref: data_by_name[
+                    ref.rsplit("/devkit-", 1)[1].split(":")[0]
+                ],
+            ),
+            patch.object(
+                images, "run", side_effect=lambda command: pushed.append(command)
+            ),
+        ):
+            images.push(self.versions)
+        self.assertEqual(len(pushed), 3 * len(images.NAMES))
+        self.assertNotIn(["podman", "push", images.LOCAL_BASE], pushed)
+
     def test_publish_builds_then_pushes_in_one_call_with_no_gap(self):
         calls = []
         with (
