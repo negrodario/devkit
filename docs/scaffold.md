@@ -38,9 +38,12 @@ GHCR images and green push CI (both factory workflows) all pass.
   (`.ruff_cache`, `__pycache__`, ...) sitting under `template/` from earlier
   live phase checks.
 - `.github/workflows/images.yml` builds and pushes all five images to GHCR
-  on pushes to `main` touching image/template inputs, on a weekly schedule
-  (patch-level Debian/Node/Python drift), and on manual dispatch. It uses the
-  repository's own `GITHUB_TOKEN` (`packages: write`) to log in; no PAT.
+  on pushes to `main` touching image/template/driver inputs, on a weekly
+  schedule (patch-level Debian/Node/Python drift), and on manual dispatch. It
+  uses the repository's own `GITHUB_TOKEN` (`packages: write`) to log in; no
+  PAT. It runs `devkit-images publish` (build then push in one process) rather
+  than two separate `build`/`push` invocations, to remove any possible window
+  for the input fingerprint to disagree between them.
 - `.github/workflows/ci.yml` is the factory's own regression CI: `just check`
   (unit tests, `just --fmt --check`, `git diff --check`) and
   `just test-templates` (the Phase 5 render matrix; no live pods/DB, so it

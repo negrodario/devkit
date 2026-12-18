@@ -17,6 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "ghcr.io/negrodario"
 SOURCE = "https://github.com/negrodario/devkit"
 NAMES = ("base", "node", "python", "rust", "scaffold")
+# A local-only alias for FROM ${BASE_IMAGE} in the other four Containerfiles.
+# Podman/Buildah can silently resolve a registry-shaped reference like
+# ghcr.io/negrodario/devkit-base:latest against the real remote (even with
+# --pull=missing), clobbering a freshly built local tag with whatever is
+# already published there. A localhost/ name is never looked up remotely.
+LOCAL_BASE = "localhost/devkit-build-base:latest"
 # scaffold bakes in the root template; its build context/Containerfile differ.
 WORKDIR = {"scaffold": "/out"}
 ENTRYPOINT = {"scaffold": ["tini", "--", "/usr/local/bin/devkit-scaffold"]}
@@ -93,7 +99,7 @@ def build(names, versions):
         command = ["podman", "build", "--pull=missing", "--file", str(containerfile)]
         for key, value in versions.items():
             command.extend(["--build-arg", f"{key}={value}"])
-        command.extend(["--build-arg", f"BASE_IMAGE={image('base')}"])
+        command.extend(["--build-arg", f"BASE_IMAGE={LOCAL_BASE}"])
         for key, value in (
             ("org.opencontainers.image.source", SOURCE),
             ("io.devkit.inputs", fingerprint()),
@@ -101,10 +107,23 @@ def build(names, versions):
             ("org.opencontainers.image.version", language_tag(name, versions)),
         ):
             command.extend(["--label", f"{key}={value}"])
-        for tag in ("latest", date, language_tag(name, versions)):
+        version_tag = language_tag(name, versions)
+        for tag in ("latest", date, version_tag):
             command.extend(["--tag", image(name, tag)])
         command.append(str(context))
         run(command)
+        # Force every requested tag onto the image just built. Observed in
+        # practice: resolving a ghcr.io/-shaped FROM reference (used by the
+        # other four images' BASE_IMAGE) can silently re-pull and clobber a
+        # freshly built local tag with whatever is already published remotely
+        # (even with --pull=missing). Explicit (re)tagging is the fix, and
+        # LOCAL_BASE below means other builds never trigger that lookup.
+        built_id = inspect(image(name, version_tag))["Id"]
+        run(["podman", "tag", built_id, image(name, "latest")])
+        if inspect(image(name, "latest"))["Id"] != built_id:
+            raise ValueError(f"{name}: :latest still does not match the build just completed")
+        if name == "base":
+            run(["podman", "tag", built_id, LOCAL_BASE])
 
 
 def inspect(reference):
@@ -122,8 +141,13 @@ def inventory(versions):
         labels = config.get("Labels") or {}
         if labels.get("org.opencontainers.image.source") != SOURCE:
             raise ValueError(f"{name}: missing source label")
-        if labels.get("io.devkit.inputs") != fingerprint():
-            raise ValueError(f"{name}: inputs changed; rebuild the images")
+        current = fingerprint()
+        embedded = labels.get("io.devkit.inputs")
+        if embedded != current:
+            raise ValueError(
+                f"{name}: inputs changed; rebuild the images "
+                f"(image has {embedded}, current checkout computes {current})"
+            )
         date = labels.get("io.devkit.build-date", "")
         if not re.fullmatch(r"\d{8}", date):
             raise ValueError(f"{name}: missing build date")
@@ -291,6 +315,13 @@ def push(versions):
     print(f"PASS: pushed {len(pushed)} tags across {len(NAMES)} images to {REGISTRY}.")
 
 
+def publish(versions):
+    """Build then push in one process/one fingerprint computation, so there is
+    no window between separate `build` and `push` invocations for drift."""
+    build(NAMES, versions)
+    push(versions)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -299,6 +330,7 @@ def main():
     commands.add_parser("check")
     commands.add_parser("verify", help="read-only metadata and saved runtime evidence")
     commands.add_parser("push", help="push every current tag to GHCR; requires an existing podman login")
+    commands.add_parser("publish", help="build all, then push, in one process (used by CI)")
     args = parser.parse_args()
     try:
         versions = pins()
@@ -311,6 +343,8 @@ def main():
             check(versions)
         elif args.command == "push":
             push(versions)
+        elif args.command == "publish":
+            publish(versions)
         else:
             verify(versions)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

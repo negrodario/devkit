@@ -37,12 +37,16 @@ class ImageTests(unittest.TestCase):
 
     def test_build_arguments_are_separate_and_three_tags(self):
         calls = []
-        with patch.object(
-            images, "run", side_effect=lambda command: calls.append(command)
+        with (
+            patch.object(
+                images, "run", side_effect=lambda command, **kw: calls.append(command)
+            ),
+            patch.object(images, "inspect", return_value={"Id": "built-id"}),
         ):
             images.build(images.NAMES, self.versions)
-        self.assertEqual(len(calls), 5)
-        for name, call in zip(images.NAMES, calls):
+        build_calls = [call for call in calls if call[:2] == ["podman", "build"]]
+        self.assertEqual(len(build_calls), 5)
+        for name, call in zip(images.NAMES, build_calls):
             context, containerfile = images.build_inputs(name)
             self.assertEqual(call[:3], ["podman", "build", "--pull=missing"])
             self.assertEqual(call[3:5], ["--file", str(containerfile)])
@@ -52,8 +56,60 @@ class ImageTests(unittest.TestCase):
                 images.image(name, images.language_tag(name, self.versions)), call
             )
             self.assertIn("RUST_VERSION=1.100.1", call)
-            self.assertIn(f"BASE_IMAGE={images.image('base')}", call)
+            self.assertIn(f"BASE_IMAGE={images.LOCAL_BASE}", call)
             self.assertEqual(call[-1], str(context))
+
+    def test_build_forces_latest_tag_onto_the_image_just_built(self):
+        tag_calls = []
+        with (
+            patch.object(
+                images,
+                "run",
+                side_effect=lambda command, **kw: tag_calls.append(command),
+            ),
+            patch.object(images, "inspect", return_value={"Id": "built-id"}),
+        ):
+            images.build(("base",), self.versions)
+        retag = [
+            call
+            for call in tag_calls
+            if call[:2] == ["podman", "tag"]
+            and call[-1] == images.image("base", "latest")
+        ]
+        self.assertEqual(
+            retag, [["podman", "tag", "built-id", images.image("base", "latest")]]
+        )
+
+    def test_build_tags_local_base_alias_only_for_base_itself(self):
+        self.assertTrue(images.LOCAL_BASE.startswith("localhost/"))
+        tag_calls = []
+        with (
+            patch.object(
+                images,
+                "run",
+                side_effect=lambda command, **kw: tag_calls.append(command),
+            ),
+            patch.object(images, "inspect", return_value={"Id": "built-id"}),
+        ):
+            images.build(("base", "node"), self.versions)
+        local_base_retags = [
+            c
+            for c in tag_calls
+            if c[:2] == ["podman", "tag"] and c[-1] == images.LOCAL_BASE
+        ]
+        self.assertEqual(
+            local_base_retags, [["podman", "tag", "built-id", images.LOCAL_BASE]]
+        )
+
+    def test_build_rejects_a_latest_tag_that_still_does_not_match(self):
+        with (
+            patch.object(images, "run"),
+            patch.object(
+                images, "inspect", side_effect=[{"Id": "built-id"}, {"Id": "stale-id"}]
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                images.build(("base",), self.versions)
 
     def test_build_inputs_scaffold_uses_root_context(self):
         context, containerfile = images.build_inputs("scaffold")
@@ -180,6 +236,19 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(len(pushed), 3 * len(images.NAMES))
         for command in pushed:
             self.assertEqual(command[:2], ["podman", "push"])
+
+    def test_publish_builds_then_pushes_in_one_call_with_no_gap(self):
+        calls = []
+        with (
+            patch.object(
+                images,
+                "build",
+                side_effect=lambda names, v: calls.append(("build", names)),
+            ),
+            patch.object(images, "push", side_effect=lambda v: calls.append(("push",))),
+        ):
+            images.publish(self.versions)
+        self.assertEqual(calls, [("build", images.NAMES), ("push",)])
 
     def test_invalid_build_name_has_no_side_effects(self):
         result = subprocess.run(
