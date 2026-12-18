@@ -20,6 +20,8 @@ jobs:
         run: pip install --disable-pip-version-check "copier==9.19.1" "pre-commit==4.7.0"
       - name: Ensure Podman's Quadlet generator is present
         run: sudo apt-get update && sudo apt-get install -y podman
+      - name: Create the scratch directory the test suite expects
+        run: mkdir -p /tmp/opencode
       - run: just check
       - run: just test-templates
       - uses: gitleaks/gitleaks-action@v2

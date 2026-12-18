@@ -38,6 +38,16 @@ def pins():
     return result
 
 
+def tracked_files(pathspec):
+    """Git-tracked paths only: immune to local ignored build artifacts
+    (.ruff_cache, __pycache__, ...) that a raw filesystem walk would pick up."""
+    output = subprocess.run(
+        ["git", "ls-files", "-z", "--", pathspec],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout
+    return sorted(ROOT / name for name in output.split("\0") if name)
+
+
 def fingerprint():
     digest = hashlib.sha256()
     paths = [ROOT / "images/versions.env", Path(__file__).resolve()]
@@ -45,12 +55,7 @@ def fingerprint():
     paths.append(ROOT / "images/scaffold/entrypoint.sh")
     # The scaffold image bakes in the root template; include its real inputs.
     paths.append(ROOT / "copier.yml")
-    paths.extend(
-        sorted(
-            path for path in (ROOT / "template").rglob("*")
-            if path.is_file() and "__pycache__" not in path.parts
-        )
-    )
+    paths.extend(tracked_files("template"))
     for path in paths:
         digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())

@@ -1,0 +1,13 @@
+# Only the scaffold image builds with the repo root as context (it bakes in
+# copier.yml and template/). Keep that context small and exclude anything
+# irrelevant or potentially sensitive; other images build from images/<name>/
+# and never see this file.
+.git/
+projects/
+tests/
+docs/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.venv/
+*.local

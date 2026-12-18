@@ -29,9 +29,14 @@ GHCR images and green push CI (both factory workflows) all pass.
 - The shared `images/devkit-images` driver builds/tags/labels scaffold like
   the other four images, but its build context is the repository root (not
   `images/scaffold/`) so the Containerfile can `COPY` the real template.
-  The shared input fingerprint now also hashes `copier.yml` and every file
-  under `template/`; changing either invalidates all five images' Phase 3/9
-  evidence, by the same existing all-images fingerprint design.
+  The shared input fingerprint now also hashes `copier.yml` and every
+  **git-tracked** file under `template/` (via `git ls-files`, not a raw
+  filesystem walk); changing either invalidates all five images' Phase 3/9
+  evidence, by the same existing all-images fingerprint design. Hashing only
+  tracked files keeps the fingerprint identical between a clean CI checkout
+  and a local checkout that happens to have gitignored build artifacts
+  (`.ruff_cache`, `__pycache__`, ...) sitting under `template/` from earlier
+  live phase checks.
 - `.github/workflows/images.yml` builds and pushes all five images to GHCR
   on pushes to `main` touching image/template inputs, on a weekly schedule
   (patch-level Debian/Node/Python drift), and on manual dispatch. It uses the
