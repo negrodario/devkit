@@ -6,6 +6,9 @@ on:
       - "images/**"
       - "copier.yml"
       - "template/**"
+      - ".containerignore"
+      - "bin/devkit-images"
+      - "bin/devkit-scaffold"
       - ".github/workflows/images.yml"
   schedule:
     # Weekly rebuild so Debian/Node/Python patch releases stay current.
