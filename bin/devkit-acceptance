@@ -171,6 +171,14 @@ def run_drill(name):
             raise ValueError("Could not locate _src_path in the project's answers file")
         answers_path.write_text(patched_answers)
         readme.write_text(original_readme.rstrip("\n") + f"\n\n{DRILL_MARKER}\n")
+        # copier update needs a clean destination; commit the simulated local edit
+        # (and the repointed _src_path) the same way a real user would before
+        # running the real update.
+        run(["git", "add", "-A"], cwd=path)
+        run([
+            "git", "-c", "user.name=devkit-acceptance", "-c", "user.email=devkit@localhost",
+            "commit", "--quiet", "--no-gpg-sign", "-m", "Local notes before the update drill",
+        ], cwd=path)
         # The real command under test: destination_path reads _src_path/_commit
         # from its own .copier-answers.yml (now pointed at the drill clone).
         run(["copier", "update", "--defaults", "--skip-tasks", "--vcs-ref=HEAD"], cwd=path)
@@ -205,6 +213,12 @@ def cleanup_targets():
 
 
 def check():
+    if run(["git", "status", "--porcelain"]):
+        raise ValueError(
+            "Commit and push the factory first: devkit new records the factory HEAD "
+            "as _commit, and a dirty tree makes Copier synthesize an unrecoverable "
+            "throwaway commit instead, which later breaks the update drill."
+        )
     reboot_checked_at = reboot_safe()
     results = [cold_scaffold(name, stack, options) for name, stack, options in PLAN]
     drill = run_drill(DRILL_PROJECT)

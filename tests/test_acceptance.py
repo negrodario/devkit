@@ -163,6 +163,23 @@ class AcceptanceTests(unittest.TestCase):
                 acceptance.scopes(), {"repo", "write:packages", "delete_repo"}
             )
 
+    # -- check ---------------------------------------------------------------
+
+    def test_check_refuses_a_dirty_factory_tree_before_touching_anything(self):
+        with (
+            patch.object(acceptance, "run", return_value=" M bin/devkit-acceptance"),
+            patch.object(acceptance, "reboot_safe") as reboot_safe,
+            patch.object(acceptance, "cold_scaffold") as cold_scaffold,
+            patch.object(acceptance, "run_drill") as run_drill,
+            patch.object(acceptance, "save") as save,
+        ):
+            with self.assertRaisesRegex(ValueError, "Commit and push the factory"):
+                acceptance.check()
+            reboot_safe.assert_not_called()
+            cold_scaffold.assert_not_called()
+            run_drill.assert_not_called()
+            save.assert_not_called()
+
     # -- verify ------------------------------------------------------------
 
     def test_verify_requires_a_receipt(self):
