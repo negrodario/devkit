@@ -9,6 +9,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          # gitleaks-action diffs the full pushed commit range; the default
+          # shallow (depth-1) checkout can't resolve a push's parent commit
+          # once more than one commit lands in a single push.
+          fetch-depth: 0
       - name: Install just (pinned, matches images/versions.env)
         run: |
           version="$(grep '^JUST_VERSION=' images/versions.env | cut -d= -f2)"

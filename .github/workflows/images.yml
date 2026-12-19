@@ -23,6 +23,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
+      # Unlike ci.yml, this workflow never runs gitleaks, so the default
+      # shallow (depth-1) checkout is sufficient here.
       - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y podman
       # GITHUB_TOKEN can only push packages this repo has been explicitly
