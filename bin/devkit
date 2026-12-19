@@ -257,6 +257,15 @@ phase_10() {
     DETAIL="Neovim/Kitty/opencode suggestion docs and the factory's own AGENTS.md are present, tracked, and reference their key conventions."
 }
 
+phase_11() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-acceptance" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Phase 11 cold-scaffold timing, update drill, reboot check and read-only gate."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, filename):
+    loader = SourceFileLoader(name, str(ROOT / filename))
+    spec = spec_from_loader(loader.name, loader)
+    result = module_from_spec(spec)
+    loader.exec_module(result)
+    return result
+
+
+projects = module("acceptance_projects", "bin/devkit-projects")
+pgtest = module("acceptance_pgtest", "bin/devkit-pgtest")
+
+TARGET_SECONDS = 600
+PREFIXES = ("demo-", "acc-")
+PLAN = (
+    ("acc-dj", "react-django", []),
+    ("acc-nn", "next-node", []),
+    ("acc-rs", "react-rust", []),
+)
+DRILL_PROJECT = "acc-dj"
+DRILL_MARKER = "<!-- devkit-acceptance-drill: local project notes, keep across updates -->"
+DRILL_RECIPE = "ports:"
+
+
+def run(command, *, cwd=ROOT, timeout=1800):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=timeout
+    ).strip()
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [
+        ROOT / filename for filename in (
+            "copier.yml", "bin/devkit-projects", "bin/devkit-pgtest", "bin/devkit-acceptance",
+        )
+    ]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return state / "devkit/acceptance.json"
+
+
+def save(evidence):
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+
+
+def scopes():
+    headers = run(["gh", "api", "user", "-i"])
+    raw = next(
+        (line.split(":", 1)[1] for line in headers.splitlines() if line.lower().startswith("x-oauth-scopes:")),
+        "",
+    )
+    return {scope.strip() for scope in raw.split(",") if scope.strip()}
+
+
+def reboot_safe():
+    """Live Phase 4 persistence re-check: proves the pod/DB mechanism survives
+    whatever reboot happened since the host was last checked, not just that a
+    receipt file is old."""
+    pgtest.check()
+    return json.loads(pgtest.receipt_path().read_text())["checked_at"]
+
+
+def cold_scaffold(name, stack, options):
+    start = time.monotonic()
+    run([str(ROOT / "bin/devkit"), "new", stack, name, "--no-github", *options])
+    path = projects.project(name)
+    for recipe in ("up", "migrate", "test"):
+        run(["just", recipe], cwd=path)
+    elapsed = round(time.monotonic() - start, 1)
+    run(["just", "down"], cwd=path)
+    return {
+        "project_name": name, "stack": stack, "seconds": elapsed,
+        "within_target": elapsed <= TARGET_SECONDS,
+    }
+
+
+def add_drill_recipe(clone):
+    target = clone / "template/justfile.jinja"
+    original = target.read_text()
+    if DRILL_RECIPE in original or 'ready := "' not in original:
+        raise ValueError("Unexpected justfile.jinja shape; review the drill before updating it")
+    patched = original.replace(
+        "\n{% raw -%}\ndefault:",
+        '\nport_report := "{{ \'web=\' ~ port_base ~ \' api=\' ~ (port_base + 1) ~ \' db=\' ~ (port_base + 2) }}"\n'
+        "{% raw -%}\ndefault:",
+        1,
+    )
+    patched = patched.replace(
+        "db-check:\n    podman exec",
+        "# Acceptance drill: a harmless new shared recipe to prove copier update works.\n"
+        f"{DRILL_RECIPE}\n    @echo {{{{ port_report }}}}\n\ndb-check:\n    podman exec",
+        1,
+    )
+    if patched == original or DRILL_RECIPE not in patched:
+        raise ValueError("Failed to patch the template clone for the drill")
+    target.write_text(patched)
+
+
+def run_drill(name):
+    path = projects.project(name)
+    data = projects.answers(path)
+    readme = path / "README.md"
+    original_readme = readme.read_text()
+    if DRILL_MARKER in original_readme:
+        raise ValueError("Drill marker already present; use a fresh acceptance project")
+    with tempfile.TemporaryDirectory(prefix="devkit-drill-", dir="/tmp/opencode") as tmp:
+        clone = Path(tmp) / "src"
+        run(["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(clone)])
+        add_drill_recipe(clone)
+        run(["git", "add", "-A"], cwd=clone)
+        run([
+            "git", "-c", "user.name=devkit-acceptance", "-c", "user.email=devkit@localhost",
+            "commit", "--quiet", "--no-gpg-sign", "-m", "drill: add a shared just recipe",
+        ], cwd=clone)
+        answers_path = path / ".copier-answers.yml"
+        answers_text = answers_path.read_text()
+        patched_answers, count = re.subn(
+            r"(?m)^_src_path:.*$", f"_src_path: {clone}", answers_text,
+        )
+        if count != 1:
+            raise ValueError("Could not locate _src_path in the project's answers file")
+        answers_path.write_text(patched_answers)
+        readme.write_text(original_readme.rstrip("\n") + f"\n\n{DRILL_MARKER}\n")
+        # The real command under test: destination_path reads _src_path/_commit
+        # from its own .copier-answers.yml (now pointed at the drill clone).
+        run(["copier", "update", "--defaults", "--skip-tasks", "--vcs-ref=HEAD"], cwd=path)
+    justfile = (path / "justfile").read_text()
+    if DRILL_RECIPE not in justfile:
+        raise ValueError("Template update did not arrive (missing new just recipe)")
+    if DRILL_MARKER not in readme.read_text():
+        raise ValueError("Local edit was lost; copier update did not preserve it")
+    conflicts = [
+        str(found.relative_to(path))
+        for found in path.rglob("*")
+        if found.is_file() and ".git" not in found.parts
+        and "<<<<<<<" in found.read_text(errors="ignore")
+    ]
+    if conflicts:
+        raise ValueError(f"Update drill produced conflict markers: {conflicts}")
+    run(["just", "--fmt", "--check", "--unstable"], cwd=path, timeout=30)
+    return {"project_name": name, "stack": data["stack"], "recipe_arrived": True, "local_edit_kept": True, "conflicts": []}
+
+
+def cleanup_targets():
+    directory = projects.projects_root()
+    names = []
+    if directory.exists():
+        names = sorted(
+            path.name for path in directory.iterdir()
+            if path.is_dir() and not path.name.startswith(".") and path.name.startswith(PREFIXES)
+        )
+    repos = json.loads(run(["gh", "repo", "list", "negrodario", "--json", "name", "-q", "[.[].name]"]))
+    remote = sorted(name for name in repos if name.startswith(PREFIXES))
+    return names, remote
+
+
+def check():
+    reboot_checked_at = reboot_safe()
+    results = [cold_scaffold(name, stack, options) for name, stack, options in PLAN]
+    drill = run_drill(DRILL_PROJECT)
+    local_names, remote_names = cleanup_targets()
+    evidence = {
+        "inputs": fingerprint(), "uid": os.getuid(),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "reboot_pgtest_checked_at": reboot_checked_at,
+        "scaffolds": results, "drill": drill,
+    }
+    save(evidence)
+    for result in results:
+        marker = "within" if result["within_target"] else "OVER"
+        print(f"{result['project_name']} ({result['stack']}): {result['seconds']}s ({marker} 10 min target)")
+    print(f"Update drill on {DRILL_PROJECT}: new recipe arrived, local README edit kept, no conflicts.")
+    print("PASS: cold scaffold timings recorded, update drill clean, Quadlet/Postgres re-verified live post-reboot.")
+    print("YOU — finish Phase 11 cleanup (see docs/workflow.md or Appendix D):")
+    print(f"  for p in {' '.join(local_names)}; do devkit rm \"$p\" --volumes; done")
+    print("  gh auth refresh -h github.com -s delete_repo")
+    for name in remote_names:
+        print(f"  gh repo delete negrodario/{name} --yes   # review first!")
+    print("  gh auth refresh -h github.com --remove-scopes delete_repo")
+    print("  podman volume prune   # review the list first")
+
+
+def verify():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-acceptance to record the Phase 11 checkpoint") from error
+    if not isinstance(evidence, dict) or evidence.get("inputs") != fingerprint() or evidence.get("uid") != os.getuid():
+        raise ValueError("Phase 11 evidence is stale; rerun just check-acceptance")
+    results = evidence.get("scaffolds")
+    if not isinstance(results, list) or {row.get("stack") for row in results} != {
+        "react-django", "next-node", "react-rust"
+    }:
+        raise ValueError("Phase 11 evidence is missing a cold-scaffold result for every stack")
+    drill = evidence.get("drill") or {}
+    if not drill.get("recipe_arrived") or not drill.get("local_edit_kept") or drill.get("conflicts"):
+        raise ValueError("Phase 11 evidence does not show a clean template update drill")
+    if not evidence.get("reboot_pgtest_checked_at"):
+        raise ValueError("Phase 11 evidence is missing the post-reboot Quadlet/Postgres re-check")
+    local_names, remote_names = cleanup_targets()
+    if local_names:
+        raise ValueError(f"Finish cleanup: devkit rm --volumes for {local_names}")
+    if remote_names:
+        raise ValueError(f"Finish cleanup: delete these demo/acceptance GitHub repos: {remote_names}")
+    if "delete_repo" in scopes():
+        raise ValueError("Drop the delete_repo scope: gh auth refresh -h github.com --remove-scopes delete_repo")
+    print(
+        f"Acceptance checkpoint verified at {evidence['checked_at']}; three cold scaffolds "
+        "recorded, update drill clean, post-reboot Quadlet/Postgres re-check present, "
+        "and no demo/acceptance projects, repos, or the delete_repo scope remain."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="live: reboot re-check, three timed cold scaffolds, update drill")
+    commands.add_parser("verify", help="read-only re-check of the saved Phase 11 evidence and cleanup state")
+    args = parser.parse_args()
+    try:
+        if args.command == "check":
+            check()
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 11 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

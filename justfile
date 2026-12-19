@@ -83,3 +83,7 @@ render-scaffold:
 # Live Phase 9 checkpoint: scaffold render, public GHCR images, green push CI.
 check-scaffold:
     python3 bin/devkit-scaffold check
+
+# Live Phase 11 checkpoint: reboot re-check, three timed cold scaffolds, update drill.
+check-acceptance:
+    python3 bin/devkit-acceptance check
