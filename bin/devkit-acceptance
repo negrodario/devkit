@@ -187,11 +187,15 @@ def run_drill(name):
         raise ValueError("Template update did not arrive (missing new just recipe)")
     if DRILL_MARKER not in readme.read_text():
         raise ValueError("Local edit was lost; copier update did not preserve it")
+    # Only scan tracked/not-ignored files: node_modules, .venv, target, etc. are
+    # gitignored vendor/build trees Copier never touches, and reading their
+    # binaries as text can spuriously "contain" a conflict-marker byte sequence.
+    reviewable = run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=path
+    ).splitlines()
     conflicts = [
-        str(found.relative_to(path))
-        for found in path.rglob("*")
-        if found.is_file() and ".git" not in found.parts
-        and "<<<<<<<" in found.read_text(errors="ignore")
+        relative for relative in reviewable
+        if (path / relative).is_file() and "<<<<<<<" in (path / relative).read_text(errors="ignore")
     ]
     if conflicts:
         raise ValueError(f"Update drill produced conflict markers: {conflicts}")
