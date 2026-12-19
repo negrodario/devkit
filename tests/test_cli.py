@@ -91,7 +91,7 @@ class CliTests(unittest.TestCase):
     def test_doctor_discovers_phase_functions_instead_of_a_stale_phase_limit(self):
         script = """
 source "$1" help >/dev/null
-for phase in {0..9}; do
+for phase in {0..10}; do
     eval "phase_$phase() { DETAIL=stub; return 0; }"
 done
 if [[ "$2" == fail ]]; then
@@ -116,8 +116,64 @@ doctor
                     result.stdout, r"(?m)^ 9  PASS  Scaffold image, GHCR, CI$"
                 )
                 self.assertRegex(
-                    result.stdout, r"(?m)^10  TODO  Docs \+ editor integration$"
+                    result.stdout, r"(?m)^10  PASS  Docs \+ editor integration$"
                 )
+                self.assertRegex(
+                    result.stdout, r"(?m)^11  TODO  Acceptance \+ cleanup$"
+                )
+
+    def test_phase_10_requires_the_tracked_accurate_suggestion_docs(self):
+        script = """
+source "$1" help >/dev/null
+ROOT="$2"
+phase_10 || true
+echo "$DETAIL"
+"""
+
+        def run_phase_10(directory):
+            return subprocess.run(
+                ["bash", "-c", script, "doctor-test", str(CLI), str(directory)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        with tempfile.TemporaryDirectory(
+            prefix="devkit-docs-test-", dir="/tmp/opencode"
+        ) as directory:
+            # Nothing written yet: fails closed before touching git.
+            result = run_phase_10(directory)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("Missing or empty", result.stdout)
+
+            path = Path(directory)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+            (path / "docs").mkdir()
+            (path / "docs/neovim.md").write_text("astrocommunity.lua\n")
+            (path / "docs/kitty.md").write_text("devkit open\n")
+            (path / "docs/opencode.md").write_text("~/.config/opencode/AGENTS.md\n")
+            (path / "AGENTS.md").write_text("projects/\n")
+            (path / "template").mkdir()
+            (path / "template/AGENTS.md.jinja").write_text("stub\n")
+
+            # Written but not yet tracked by git: still fails closed.
+            result = run_phase_10(directory)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("is not tracked by git", result.stdout)
+
+            subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+
+            # Staged (tracked) and content-accurate: passes.
+            result = run_phase_10(directory)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("are present, tracked, and reference", result.stdout)
+
+            # Present and tracked, but missing the expected content anchor: fails.
+            (path / "docs/kitty.md").write_text("nothing relevant here\n")
+            subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+            result = run_phase_10(directory)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("does not document devkit open", result.stdout)
 
     def test_executable(self):
         self.assertTrue(os.access(CLI, os.X_OK))

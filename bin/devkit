@@ -221,6 +221,42 @@ phase_9() {
     DETAIL="$output"
 }
 
+phase_10() {
+    local doc missing=()
+    for doc in docs/neovim.md docs/kitty.md docs/opencode.md AGENTS.md; do
+        if [[ ! -s "$ROOT/$doc" ]]; then
+            missing+=("$doc")
+        fi
+    done
+    if ((${#missing[@]})); then
+        fail "Missing or empty: ${missing[*]}"
+        return 1
+    fi
+    for doc in docs/neovim.md docs/kitty.md docs/opencode.md AGENTS.md template/AGENTS.md.jinja; do
+        if ! git -C "$ROOT" ls-files --error-unmatch -- "$doc" >/dev/null 2>&1; then
+            fail "$doc exists but is not tracked by git."
+            return 1
+        fi
+    done
+    if ! grep -q 'astrocommunity\.lua' "$ROOT/docs/neovim.md"; then
+        fail "docs/neovim.md is missing the AstroCommunity pack guidance."
+        return 1
+    fi
+    if ! grep -q 'devkit open' "$ROOT/docs/kitty.md"; then
+        fail "docs/kitty.md does not document devkit open."
+        return 1
+    fi
+    if ! grep -q '~/\.config/opencode/AGENTS\.md' "$ROOT/docs/opencode.md"; then
+        fail "docs/opencode.md does not document the current global AGENTS.md mechanism."
+        return 1
+    fi
+    if ! grep -q 'projects/' "$ROOT/AGENTS.md"; then
+        fail "Root AGENTS.md does not mention the ignored projects/ directory."
+        return 1
+    fi
+    DETAIL="Neovim/Kitty/opencode suggestion docs and the factory's own AGENTS.md are present, tracked, and reference their key conventions."
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
