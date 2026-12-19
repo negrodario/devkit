@@ -140,6 +140,19 @@ def run_drill(name):
     original_readme = readme.read_text()
     if DRILL_MARKER in original_readme:
         raise ValueError("Drill marker already present; use a fresh acceptance project")
+    if subprocess.run(
+        ["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=path,
+        capture_output=True, timeout=30,
+    ).returncode == 0:
+        raise ValueError("Expected a fresh acceptance project with no commits yet")
+    # copier update refuses a dirty destination; devkit new deliberately leaves the
+    # initial commit to the user. This project is disposable and never pushed, so an
+    # unsigned local commit stands in for the real signed initial commit here.
+    run(["git", "add", "-A"], cwd=path)
+    run([
+        "git", "-c", "user.name=devkit-acceptance", "-c", "user.email=devkit@localhost",
+        "commit", "--quiet", "--no-gpg-sign", "-m", "Initial devkit skeleton",
+    ], cwd=path)
     with tempfile.TemporaryDirectory(prefix="devkit-drill-", dir="/tmp/opencode") as tmp:
         clone = Path(tmp) / "src"
         run(["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(clone)])
