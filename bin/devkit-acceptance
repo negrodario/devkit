@@ -239,7 +239,7 @@ def check():
         print(f"{result['project_name']} ({result['stack']}): {result['seconds']}s ({marker} 10 min target)")
     print(f"Update drill on {DRILL_PROJECT}: new recipe arrived, local README edit kept, no conflicts.")
     print("PASS: cold scaffold timings recorded, update drill clean, Quadlet/Postgres re-verified live post-reboot.")
-    print("YOU — finish Phase 11 cleanup (see docs/workflow.md or Appendix D):")
+    print("YOU — finish Phase 11 cleanup (see docs/acceptance.md):")
     print(f"  for p in {' '.join(local_names)}; do devkit rm \"$p\" --volumes; done")
     print("  gh auth refresh -h github.com -s delete_repo")
     for name in remote_names:
