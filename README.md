@@ -13,6 +13,10 @@ This is not a devcontainer or Compose setup.
 See [React/Django](docs/react-django.md), [Next.js](docs/next-node.md),
 [React/Rust](docs/react-rust.md), [the scaffold image/CI](docs/scaffold.md),
 and [acceptance/cleanup](docs/acceptance.md).
+New developers: start with the detailed
+[junior developer guide](docs/junior-developer-guide.md).
+For the current implementation's strengths, limitations, and verified status,
+see the [implementation review](docs/implementation-review.md).
 Editor-integration suggestions (not required for any of the above) live in
 [Neovim](docs/neovim.md), [Kitty](docs/kitty.md), and [opencode](docs/opencode.md).
 
