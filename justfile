@@ -87,3 +87,11 @@ check-scaffold:
 # Live Phase 11 checkpoint: reboot re-check, three timed cold scaffolds, update drill.
 check-acceptance:
     python3 bin/devkit-acceptance check
+
+# Exercise Leptos Axum/Actix, including measured cargo-leptos reload and SSR hydration.
+check-leptos first second:
+    python3 bin/devkit-leptos matrix {{ quote(first) }} {{ quote(second) }}
+
+# Record actual user browser/editor confirmation and verify signed/private Axum CI.
+complete-leptos name *flags:
+    python3 bin/devkit-leptos complete {{ quote(name) }} {{ flags }}

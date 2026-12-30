@@ -26,7 +26,7 @@ Runtime: {{ js_runtime }}. ORM: {{ orm }}.
 - The UI and API both use web port {{ port_base }}; port {{ port_base + 1 }}
   is reserved but not published. Container `DEVKIT_CONTAINER=1` selects
   DATABASE_URL_CONTAINER; host/CI use DATABASE_URL.
-{% else -%}
+{% elif stack == 'react-rust' -%}
 Stack: React/TypeScript (Vite, pnpm) + Rust {{ backend_framework }} + PostgreSQL 18.
 
 - Shared backend: `backend/src/{config,db,error}.rs`; framework wiring is in
@@ -42,6 +42,32 @@ Stack: React/TypeScript (Vite, pnpm) + Rust {{ backend_framework }} + PostgreSQL
   and direnv's host `DATABASE_URL`; containers use `DATABASE_URL_CONTAINER`.
   No `.cargo/config.toml` setting should redirect host builds to `/opt/target`.
 - Keep Cargo.lock, frontend/pnpm-lock.yaml and the generated typed client committed.
+{% else -%}
+Stack: Leptos (SSR + hydration, `cargo-leptos`) {{ backend_framework }} + PostgreSQL 18.
+
+- Single package in `app/`: `src/app.rs` (shared UI + the isomorphic
+  `get_health` server function), `src/model.rs` (shared `Health` type),
+  `src/server/{config,db,error}.rs` (SSR-only, feature-gated), `src/main.rs`
+  (framework wiring), `src/lib.rs` (hydrate entry point).
+- Health: plain `GET /health` route (not a server function) for monitoring and
+  the devkit checkpoint; the UI itself calls `get_health` as a server function.
+- Use `just migrate`, `just test`, `just lint`, `just build`.
+  `just build`/`just test` run `cargo leptos build`/`cargo leptos test`, which
+  compile the server (feature `ssr`) and the wasm client (feature `hydrate`,
+  target `wasm32-unknown-unknown`) separately; there is no separate frontend.
+- Commit SQL migrations and `app/.sqlx/` metadata. After changing queries or
+  schema, run `just migrate`, `just sqlx-prepare`, `just sqlx-check`.
+  CI compiles with `SQLX_OFFLINE=true`; do not hand-edit generated query metadata.
+- `cargo leptos watch` runs inside the app container, with cargo registry,
+  target and sccache volumes. Do not install cargo-leptos/sccache on the host.
+- Host rust-analyzer uses the pinned root `rust-toolchain.toml`, host `target/`
+  and direnv's host `DATABASE_URL`; containers use `DATABASE_URL_CONTAINER`.
+  No `.cargo/config.toml` setting should redirect host builds to `/opt/target`.
+- Keep Cargo.lock committed. There is no generated typed client: the UI and the
+  server function it calls live in the same crate.
+- The app uses web port {{ port_base }}; port {{ port_base + 1 }} is reserved
+  but not published, same as Next.js. Container `DEVKIT_CONTAINER=1` selects
+  DATABASE_URL_CONTAINER; host/CI use DATABASE_URL.
 {% endif %}
 
 - Use `just` for project operations; run `just --list` for available recipes.

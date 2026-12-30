@@ -1,0 +1,73 @@
+[package]
+name = "devkit-app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "devkit-app"
+path = "src/main.rs"
+required-features = ["ssr"]
+
+[dependencies]
+console_error_panic_hook = { version = "=0.1.7", optional = true }
+leptos = "=0.8.23"
+leptos_meta = "=0.8.7"
+leptos_router = "=0.8.17"
+serde = { version = "=1.0.230", features = ["derive"] }
+thiserror = "=2.0.21"
+wasm-bindgen = { version = "=0.2.131", optional = true }
+{% if backend_framework == 'axum' -%}
+axum = { version = "=0.8.9", optional = true }
+leptos_axum = { version = "=0.8.10", optional = true }
+{% else -%}
+actix-files = { version = "=0.7.8", optional = true }
+actix-web = { version = "=4.24.1", optional = true }
+leptos_actix = { version = "=0.8.8", optional = true }
+{% endif -%}
+dotenvy = { version = "=0.15.7", optional = true }
+sqlx = { version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "macros", "migrate"], optional = true }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "net", "signal"], optional = true }
+tracing = { version = "=0.1.45", optional = true }
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"], optional = true }
+
+[dev-dependencies]
+serde_json = "=1.0.157"
+
+[features]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+ssr = [
+    "leptos/ssr",
+    "leptos_meta/ssr",
+    "leptos_router/ssr",
+    "dep:dotenvy",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+{% if backend_framework == 'axum' -%}
+    "dep:axum",
+    "dep:leptos_axum",
+{% else -%}
+    "dep:actix-files",
+    "dep:actix-web",
+    "dep:leptos_actix",
+{% endif -%}
+]
+
+[package.metadata.leptos]
+output-name = "devkit-app"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "style/main.css"
+assets-dir = "assets"
+site-addr = "0.0.0.0:3000"
+reload-port = 3001
+browserquery = "defaults"
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false

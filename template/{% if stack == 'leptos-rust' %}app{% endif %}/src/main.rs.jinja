@@ -1,0 +1,87 @@
+{% if backend_framework == 'axum' -%}
+#[cfg(feature = "ssr")]
+#[tokio::main]
+async fn main() -> Result<(), devkit_app::server::error::AppError> {
+    use axum::{Router, routing::get};
+    use leptos::config::get_configuration;
+    use leptos_axum::{LeptosRoutes, generate_route_list};
+
+    use devkit_app::{
+        app::{App, shell},
+        health_route, server,
+    };
+
+    dotenvy::dotenv().ok();
+    server::config::init_tracing();
+    server::db::connect().await?;
+
+    let conf = get_configuration(None).expect("Leptos configuration");
+    let leptos_options = conf.leptos_options;
+    let addr = leptos_options.site_addr;
+    let routes = generate_route_list(App);
+
+    let app = Router::new()
+        .route("/health", get(health_route::health))
+        .leptos_routes(&leptos_options, routes, {
+            let leptos_options = leptos_options.clone();
+            move || shell(leptos_options.clone())
+        })
+        .fallback(leptos_axum::file_and_error_handler(shell))
+        .with_state(leptos_options);
+
+    tracing::info!("Leptos app listening on {addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    axum::serve(listener, app.into_make_service())
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c().await.ok();
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(not(feature = "ssr"))]
+pub fn main() {}
+{% else -%}
+#[cfg(feature = "ssr")]
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    use actix_files::Files;
+    use actix_web::{App as ActixApp, HttpServer, web};
+    use leptos::config::get_configuration;
+    use leptos_actix::{LeptosRoutes, generate_route_list};
+
+    use devkit_app::{
+        app::{App, shell},
+        health_route, server,
+    };
+
+    dotenvy::dotenv().ok();
+    server::config::init_tracing();
+    server::db::connect().await.map_err(std::io::Error::other)?;
+
+    let conf = get_configuration(None).expect("Leptos configuration");
+    let addr = conf.leptos_options.site_addr;
+
+    HttpServer::new(move || {
+        let leptos_options = conf.leptos_options.clone();
+        let site_root = leptos_options.site_root.clone().to_string();
+        let routes = generate_route_list(App);
+
+        ActixApp::new()
+            .route("/health", web::get().to(health_route::health))
+            .service(Files::new("/pkg", format!("{site_root}/pkg")))
+            .service(Files::new("/assets", &site_root))
+            .leptos_routes(routes, {
+                let leptos_options = leptos_options.clone();
+                move || shell(leptos_options.clone())
+            })
+            .app_data(web::Data::new(leptos_options))
+    })
+    .bind(&addr)?
+    .run()
+    .await
+}
+
+#[cfg(not(feature = "ssr"))]
+pub fn main() {}
+{% endif -%}

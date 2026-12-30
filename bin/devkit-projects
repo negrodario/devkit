@@ -17,7 +17,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STACKS = ("react-django", "next-node", "react-rust")
+STACKS = ("react-django", "next-node", "react-rust", "leptos-rust")
 NAME = re.compile(r"[a-z][a-z0-9-]{1,30}")
 HOOK = """#!/usr/bin/env bash
 # devkit: global gitleaks first, then this project's pre-commit environment.
@@ -106,7 +106,7 @@ def answers(path):
     if values["stack"] == "next-node":
         if values.get("js_runtime") not in ("node", "bun") or values.get("orm") not in ("drizzle", "prisma"):
             raise ValueError(f"Invalid Next.js runtime/ORM in {source}")
-    if values["stack"] == "react-rust" and values.get("backend_framework") not in ("axum", "actix"):
+    if values["stack"] in ("react-rust", "leptos-rust") and values.get("backend_framework") not in ("axum", "actix"):
         raise ValueError(f"Invalid Rust framework in {source}")
     return values
 
@@ -173,8 +173,8 @@ def install_hook(path):
 
 def new(args):
     validate_name(args.name)
-    if args.backend is not None and args.stack != "react-rust":
-        raise ValueError("--backend applies only to react-rust")
+    if args.backend is not None and args.stack not in ("react-rust", "leptos-rust"):
+        raise ValueError("--backend applies only to react-rust/leptos-rust")
     if (args.runtime is not None or args.orm is not None) and args.stack != "next-node":
         raise ValueError("--runtime/--orm apply only to next-node")
     options = {}
@@ -207,6 +207,12 @@ def new(args):
             expected_resources += [
                 ("container", f"dk-{args.name}-api"), ("volume", f"dk-{args.name}-js-cache"),
             ]
+        elif args.stack == "leptos-rust":
+            expected_resources += [
+                ("container", f"dk-{args.name}-app"),
+            ] + [
+                ("volume", f"dk-{args.name}-{volume}") for volume in ("cargo", "target", "sccache")
+            ]
         for kind, resource in expected_resources:
             if run(
                 ["podman", kind, "exists", resource], capture=True, allowed=(0, 1)
@@ -230,14 +236,17 @@ def new(args):
         "react-django": "React/Django application.",
         "next-node": "Next.js application.",
         "react-rust": "React/Rust application.",
+        "leptos-rust": "Leptos fullstack application.",
     }[args.stack]
     print(description + " No signed commit or GitHub repo created.")
     if args.stack == "react-django":
         print("Before committing, run: just up && just migrate && just host-sync")
     elif args.stack == "next-node":
         print("Before committing, run: just up && just migrate && just test && just lint")
-    else:
+    elif args.stack == "react-rust":
         print("Before committing, run: just up && just gen-api && just test && just lint && just sqlx-prepare")
+    else:
+        print("Before committing, run: just up && just test && just lint && just sqlx-prepare")
     print("\nYOU — review files, then make the signed initial commit:")
     print(f"  cd {shlex.quote(str(destination))}")
     print('  git add -A && git diff --cached --stat')

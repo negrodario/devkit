@@ -4,7 +4,7 @@ ARG RUST_VERSION
 
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config \
+    && apt-get install -y --no-install-recommends build-essential pkg-config binaryen \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup \
     CARGO_HOME=/opt/cargo \
@@ -16,12 +16,16 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-in
     && install -d -o dev -g dev /opt/tools /opt/target /home/dev/.cargo /home/dev/.cache/sccache \
     && chown -R dev:dev /opt/rustup /opt/cargo
 USER dev
+# Leptos's client bundle compiles to wasm32; cargo-leptos drives that build.
+RUN rustup target add wasm32-unknown-unknown
 
 FROM toolchain AS tools
 ARG BACON_VERSION
 ARG CARGO_WATCH_VERSION
 ARG SCCACHE_VERSION
 ARG SQLX_CLI_VERSION
+ARG CARGO_LEPTOS_VERSION
+ARG WASM_BINDGEN_CLI_VERSION
 # Bound compilation parallelism to avoid exhausting RAM on small builders.
 ARG CARGO_BUILD_JOBS=4
 RUN cargo install --locked --root /opt/tools bacon --version "${BACON_VERSION}"
@@ -30,6 +34,10 @@ RUN cargo install --locked --root /opt/tools cargo-watch --version "${CARGO_WATC
 RUN cargo install --locked --root /opt/tools sccache --version "${SCCACHE_VERSION}" --no-default-features
 RUN cargo install --locked --root /opt/tools sqlx-cli --version "${SQLX_CLI_VERSION}" \
     --no-default-features --features postgres,rustls
+RUN cargo install --locked --root /opt/tools cargo-leptos --version "${CARGO_LEPTOS_VERSION}"
+# Pinned to match the wasm-bindgen crate version in template/app/Cargo.toml.jinja;
+# a mismatch makes cargo-leptos fail fast rather than silently downloading another.
+RUN cargo install --locked --root /opt/tools wasm-bindgen-cli --version "${WASM_BINDGEN_CLI_VERSION}"
 
 FROM toolchain
 LABEL org.opencontainers.image.title="devkit-rust"

@@ -7,7 +7,7 @@ repos:
       - id: check-toml
       - id: end-of-file-fixer
       - id: trailing-whitespace
-{% if stack != 'next-node' %}
+{% if stack in ['react-django', 'react-rust'] %}
   - repo: local
     hooks:
 {% if stack == 'react-django' %}
@@ -43,6 +43,24 @@ repos:
       - id: next-lint
         name: Next.js eslint, TypeScript and Prettier
         entry: bash -c 'cd app && {{ "pnpm run" if js_runtime == "node" else "bun --bun run" }} typegen && {{ "pnpm run" if js_runtime == "node" else "bun --bun run" }} lint'
+        language: system
+        pass_filenames: false
+        files: ^app/
+{% elif stack == 'leptos-rust' %}
+  - repo: local
+    hooks:
+      - id: rust-fmt
+        name: Rust formatting
+        entry: cargo fmt --manifest-path app/Cargo.toml --all -- --check
+        language: system
+        pass_filenames: false
+        files: ^app/.*\.rs$
+      - id: rust-clippy
+        name: Rust clippy (offline SQL metadata, ssr + hydrate features)
+        entry: >-
+          bash -c 'cd app &&
+          SQLX_OFFLINE=true cargo clippy --locked --no-default-features --features ssr --lib --bins -- -D warnings &&
+          cargo clippy --locked --no-default-features --features hydrate --target wasm32-unknown-unknown --lib -- -D warnings'
         language: system
         pass_filenames: false
         files: ^app/

@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Phase 12 matrix, measured cargo-leptos reload, user completion and read-only gate."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+from http.client import HTTPException
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, filename):
+    loader = SourceFileLoader(name, str(ROOT / filename))
+    spec = spec_from_loader(loader.name, loader)
+    result = module_from_spec(spec)
+    loader.exec_module(result)
+    return result
+
+
+projects = module("leptos_projects", "bin/devkit-projects")
+next_checks = module("leptos_shared_checks", "bin/devkit-next")
+django_checks = module("leptos_github_checks", "bin/devkit-django")
+
+
+def run(command, cwd=ROOT):
+    return subprocess.check_output(
+        command, cwd=cwd, text=True, stderr=subprocess.STDOUT, timeout=1800,
+    ).strip()
+
+
+def fingerprint():
+    digest = hashlib.sha256()
+    paths = [
+        ROOT / filename for filename in (
+            "copier.yml", "bin/devkit-projects", "bin/devkit-leptos",
+            "bin/devkit-next", "bin/devkit-django",
+        )
+    ]
+    paths += sorted(
+        path for path in (ROOT / "template").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    for path in paths:
+        digest.update(str(path.relative_to(ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def receipt_path():
+    return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "devkit/leptos.json"
+
+
+def save(evidence):
+    destination = receipt_path()
+    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False) as handle:
+        json.dump(evidence, handle, indent=2)
+        temporary = Path(handle.name)
+    temporary.replace(destination)
+
+
+def validate(rows):
+    if not isinstance(rows, list) or len(rows) != 2 or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Provide exactly two Leptos variants")
+    if {row.get("backend_framework") for row in rows} != {"axum", "actix"}:
+        raise ValueError("Expected axum and actix exactly once")
+    for row in rows:
+        projects.validate_name(row["project_name"])
+        base = row["port_base"]
+        if row.get("stack") != "leptos-rust" or type(base) is not int or not 20000 <= base <= 60990 or base % 10:
+            raise ValueError("Invalid Leptos matrix entry")
+    if rows[0]["project_name"] == rows[1]["project_name"] or rows[0]["port_base"] == rows[1]["port_base"]:
+        raise ValueError("Leptos matrix names and port blocks must be distinct")
+
+
+def load():
+    try:
+        evidence = json.loads(receipt_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError) as error:
+        raise ValueError("Run just check-leptos AXUM ACTIX first") from error
+    if not isinstance(evidence, dict) or (
+        evidence.get("inputs") != fingerprint() or evidence.get("uid") != os.getuid()
+        or evidence.get("automated") is not True
+    ):
+        raise ValueError("Phase 12 evidence is stale or incomplete; rerun just check-leptos")
+    validate(evidence.get("projects"))
+    return evidence
+
+
+def health(port, status="ok"):
+    with urlopen(f"http://127.0.0.1:{int(port)}/health", timeout=5) as response:
+        return json.load(response) == {"status": status, "db": True}
+
+
+def wait_health(port, status="ok"):
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            if health(port, status):
+                return
+        except (OSError, HTTPException, ValueError):
+            pass
+        time.sleep(0.25)
+    raise ValueError(f"Leptos app did not recover with status {status}")
+
+
+def reload_probe(path, port):
+    """Temporarily edit only the expected generated route; always restore it."""
+    target = path / "app/src/health_route.rs"
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("Expected a regular generated health route")
+    original = target.read_text()
+    needle = "let body = db::health(db::pool()).await;"
+    if original.count(needle) != 1:
+        raise ValueError("Health route changed; review before running the reload probe")
+    probe = original.replace(
+        needle,
+        needle.replace("let body", "let mut body") + '\n    body.status = "reload-probe".to_string();',
+        1,
+    )
+    start = time.monotonic()
+    try:
+        target.write_text(probe)
+        wait_health(port, "reload-probe")
+        elapsed = round(time.monotonic() - start, 3)
+    finally:
+        if target.read_text() != probe:
+            raise ValueError("Health source changed during probe; refusing to overwrite it")
+        target.write_text(original)
+        wait_health(port)
+    return elapsed
+
+
+def matrix(names):
+    paths = [projects.project(name) for name in names]
+    rows = [projects.answers(path) for path in paths]
+    validate(rows)
+    for path, row in zip(paths, rows, strict=True):
+        for recipe in ("up", "migrate", "sqlx-prepare", "sqlx-check", "test", "lint", "build"):
+            print(f"{path.name}: just {recipe}", flush=True)
+            print(run(["just", recipe], path), flush=True)
+        # Prove offline SSR compilation independently of live DB credentials.
+        print(run([
+            "podman", "exec", f"dk-{path.name}-app", "env",
+            "-u", "DATABASE_URL", "-u", "DATABASE_URL_CONTAINER",
+            "SQLX_OFFLINE=true", "cargo", "check", "--locked",
+            "--no-default-features", "--features", "ssr", "--all-targets",
+        ]), flush=True)
+        port = row["port_base"]
+        if not health(port):
+            raise ValueError("Leptos database-backed health failed")
+        next_checks.hydration(port)
+        row["reload_seconds"] = reload_probe(path, port)
+        row["source"] = next_checks.snapshot(path)
+        print(f"{path.name}: cargo-leptos reload {row['reload_seconds']}s", flush=True)
+    save({
+        "inputs": fingerprint(), "uid": os.getuid(), "automated": True,
+        "checked_at": datetime.now(timezone.utc).isoformat(), "projects": rows,
+        "manual": {"web_hmr": False, "editor": False},
+    })
+    print("PASS: both frameworks healthy; migrations, SQLx offline/online, tests/lint/build, hydration and reload checked.")
+    print("YOU — verify browser hydration/HMR in both demos and host rust-analyzer, then sign/push Axum privately.")
+    print("Keep both demos until just complete-leptos AXUM --confirm-web-hmr --confirm-editor succeeds.")
+
+
+def complete(name, web_hmr, editor):
+    if not web_hmr or not editor:
+        raise ValueError("User confirmation required for browser HMR and host rust-analyzer")
+    evidence = load()
+    default = None
+    for row in evidence["projects"]:
+        path = projects.project(row["project_name"])
+        if projects.answers(path) != {
+            key: value for key, value in row.items() if key not in ("source", "reload_seconds")
+        } or next_checks.snapshot(path) != row["source"]:
+            raise ValueError("Leptos matrix source/answers changed; restore test edits or rerun the matrix")
+        if path.name == name and row["backend_framework"] == "axum":
+            default = path
+    if default is None:
+        raise ValueError("Default must be the verified Axum project")
+    if run(["git", "status", "--porcelain"], default):
+        raise ValueError("Review and commit the Axum demo first")
+    run(["git", "verify-commit", "HEAD"], default)
+    sha, repository = django_checks.github(default)
+    evidence.update(
+        manual={"web_hmr": True, "editor": True},
+        signed_default={"project": name, "head": sha, "repository": repository},
+        completed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    save(evidence)
+    actix = next(row["project_name"] for row in evidence["projects"] if row["backend_framework"] == "actix")
+    print("PASS: Axum signed/private green CI verified; manual checks confirmed by user.")
+    print(f"YOU — remove only the disposable Actix demo: devkit rm {actix} --volumes")
+    print("Keep the Axum demo for later editor/acceptance checks.")
+
+
+def verify():
+    evidence = load()
+    if evidence.get("manual") != {"web_hmr": True, "editor": True} or not isinstance(evidence.get("signed_default"), dict):
+        raise ValueError("Finish manual checks/private CI and run just complete-leptos")
+    default = evidence["signed_default"]
+    for row in evidence["projects"]:
+        path = projects.project(row["project_name"])
+        if row["backend_framework"] == "axum":
+            if path.name != default["project"] or next_checks.snapshot(path) != row["source"]:
+                raise ValueError("Verified Axum source changed")
+            if run(["git", "status", "--porcelain"], path):
+                raise ValueError("Axum demo has uncommitted changes")
+            run(["git", "verify-commit", "HEAD"], path)
+            sha, repository = django_checks.github(path)
+            if sha != default["head"] or repository != default["repository"]:
+                raise ValueError("Axum HEAD/repository changed")
+        else:
+            units = projects.units_path(path.name)
+            if path.exists() or units.exists() or units.is_symlink():
+                raise ValueError(f"Finish cleanup with devkit rm {path.name} --volumes")
+            for kind, suffix in (
+                ("pod", ""), ("container", "-infra"), ("container", "-db"),
+                ("container", "-app"), ("volume", "-pgdata"), ("volume", "-cargo"),
+                ("volume", "-target"), ("volume", "-sccache"),
+            ):
+                result = subprocess.run(
+                    ["podman", kind, "exists", f"dk-{path.name}{suffix}"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                if result.returncode != 1:
+                    raise ValueError("Actix checkpoint resources remain or cannot be checked")
+    print(
+        f"Leptos matrix verified at {evidence['checked_at']}; both frameworks, SQLx offline/online, "
+        "measured cargo-leptos reload, hydration, private Axum CI and Actix cleanup checked; "
+        "browser HMR/editor confirmed by user. Factory commit/push checked by Phase 2."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    live = commands.add_parser("matrix")
+    live.add_argument("names", nargs=2)
+    finish = commands.add_parser("complete")
+    finish.add_argument("name")
+    finish.add_argument("--confirm-web-hmr", action="store_true")
+    finish.add_argument("--confirm-editor", action="store_true")
+    commands.add_parser("verify")
+    args = parser.parse_args()
+    try:
+        if args.command == "matrix":
+            matrix(args.names)
+        elif args.command == "complete":
+            complete(args.name, args.confirm_web_hmr, args.confirm_editor)
+        else:
+            verify()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
+        print(f"Phase 12 failed: {detail}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

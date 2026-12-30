@@ -1,10 +1,24 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+{% set services_map = {
+    "react-django": "db api web", "react-rust": "db api web",
+    "next-node": "db api", "leptos-rust": "db app",
+} -%}
+{% set allowed_map = {
+    "react-django": "db|api|web|pod", "react-rust": "db|api|web|pod",
+    "next-node": "db|api|pod", "leptos-rust": "db|app|pod",
+} -%}
+{% set ready_map = {
+    "react-django": "python3 scripts/wait.py " ~ port_base ~ " " ~ (port_base + 1),
+    "react-rust": "python3 scripts/wait.py " ~ port_base ~ " " ~ (port_base + 1),
+    "next-node": "python3 scripts/next-wait.py " ~ port_base ~ " " ~ js_runtime,
+    "leptos-rust": "python3 scripts/leptos-wait.py " ~ port_base,
+} -%}
 name := "{{ project_name }}"
 units := env_var_or_default("XDG_CONFIG_HOME", env_var("HOME") / ".config") / "containers/systemd/dk-" + name
-services := "{{ 'db api web' if stack != 'next-node' else 'db api' }}"
-allowed := "{{ 'db|api|web|pod' if stack != 'next-node' else 'db|api|pod' }}"
-ready := "{{ 'python3 scripts/wait.py ' ~ port_base ~ ' ' ~ (port_base + 1) if stack != 'next-node' else 'python3 scripts/next-wait.py ' ~ port_base ~ ' ' ~ js_runtime }}"
+services := "{{ services_map[stack] }}"
+allowed := "{{ allowed_map[stack] }}"
+ready := "{{ ready_map[stack] }}"
 
 {% raw -%}
 default:
@@ -85,7 +99,7 @@ lint:
 build:
     podman exec {{ api }} {{ runner }} build
 {% endraw -%}
-{% else -%}
+{% elif stack == 'react-rust' -%}
 {% raw -%}
 api := "dk-" + name + "-api"
 web := "dk-" + name + "-web"
@@ -118,5 +132,36 @@ sqlx-check:
 
 sccache-stats:
     podman exec {{ api }} sccache --show-stats
+{% endraw -%}
+{% else -%}
+{% raw -%}
+app := "dk-" + name + "-app"
+
+migrate:
+    podman exec {{ app }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" sqlx migrate run'
+
+# Leptos-specific cargo-leptos flag: --cargo-locked, not plain --locked.
+test:
+    podman exec {{ app }} cargo leptos test --cargo-locked
+
+# Mirrors cargo-leptos's own feature split: ssr for the server (lib + bin),
+# hydrate/wasm32 for the client bundle.
+lint:
+    podman exec {{ app }} cargo fmt --all -- --check
+    podman exec {{ app }} sh -c 'SQLX_OFFLINE=true cargo clippy --locked --no-default-features --features ssr --lib --bins -- -D warnings'
+    podman exec {{ app }} cargo clippy --locked --no-default-features --features hydrate --target wasm32-unknown-unknown --lib -- -D warnings
+
+build:
+    podman exec {{ app }} cargo leptos build --release --cargo-locked
+
+# SQLX_OFFLINE=false applies only here; runtime builds and CI use committed metadata.
+sqlx-prepare:
+    podman exec {{ app }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" SQLX_OFFLINE=false cargo sqlx prepare -- --all-targets --locked --no-default-features --features ssr'
+
+sqlx-check:
+    podman exec {{ app }} sh -c 'DATABASE_URL="$DATABASE_URL_CONTAINER" SQLX_OFFLINE=false cargo sqlx prepare --check -- --all-targets --locked --no-default-features --features ssr'
+
+sccache-stats:
+    podman exec {{ app }} sccache --show-stats
 {% endraw -%}
 {% endif -%}

@@ -45,7 +45,7 @@ The base includes Git, curl, CA certificates, and a checksum-verified just binar
 | --- | --- | --- |
 | node | Node, Corepack, pinned default pnpm, Bun/bunx | `/home/dev/.cache/corepack`, `/home/dev/.cache/pnpm` |
 | python | uv/uvx, managed Python under `/opt/python` | `/home/dev/.cache/uv`, `/opt/venv` |
-| rust | rustup minimal + clippy/rustfmt, bacon, cargo-watch, sccache, sqlx-cli | `/home/dev/.cargo`, `/home/dev/.cache/sccache`, `/opt/target` |
+| rust | rustup minimal + clippy/rustfmt, `wasm32-unknown-unknown` target, bacon, cargo-watch, sccache, sqlx-cli, cargo-leptos, wasm-bindgen-cli, binaryen (`wasm-opt`) | `/home/dev/.cargo`, `/home/dev/.cache/sccache`, `/opt/target` |
 | scaffold | Copier (pinned), the root `copier.yml` and `template/` baked in at `/opt/devkit` | `/home/dev/.cache/uv`; `/out` is the expected bind-mount target, not `/workspace` |
 
 pnpm uses the project's `packageManager` field when present. Corepack and pnpm
@@ -55,7 +55,11 @@ selects the store (pnpm 12 no longer uses `npm_config_store_dir`). Python uses `
 `CARGO_TARGET_DIR=/opt/target` and `RUSTC_WRAPPER=sccache`. Its tools compile in a
 separate stage; tool build caches are not copied into the final image. sccache
 uses local disk caching only; sqlx-cli enables only PostgreSQL and rustls.
-The Rust image keeps the C compiler/linker for project builds.
+The Rust image keeps the C compiler/linker for project builds. wasm-bindgen-cli
+is pinned to match the `wasm-bindgen` crate version in
+`template/app/Cargo.toml.jinja`, since cargo-leptos requires them to match
+exactly; binaryen provides `wasm-opt`, which cargo-leptos's release builds
+shell out to for the Leptos client bundle.
 
 Named volumes are attached by project Quadlets in later phases; the images
 deliberately do not declare anonymous `VOLUME`s.

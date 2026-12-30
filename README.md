@@ -9,10 +9,12 @@ and React/Rust (Axum/Actix) have application templates and passed their
 checkpoints. The scaffold image, public GHCR publishing and factory CI
 (Phase 9) have passed. Phase 11 (cold-scaffold acceptance timing, a local
 `copier update` drill, and demo/acceptance project cleanup) is in progress.
-This is not a devcontainer or Compose setup.
+Leptos (Axum/Actix) has an application template; its checkpoint (Phase 12) is
+in progress. This is not a devcontainer or Compose setup.
 See [React/Django](docs/react-django.md), [Next.js](docs/next-node.md),
-[React/Rust](docs/react-rust.md), [the scaffold image/CI](docs/scaffold.md),
-and [acceptance/cleanup](docs/acceptance.md).
+[React/Rust](docs/react-rust.md), [Leptos](docs/leptos-rust.md),
+[the scaffold image/CI](docs/scaffold.md), and
+[acceptance/cleanup](docs/acceptance.md).
 New developers: start with the detailed
 [junior developer guide](docs/junior-developer-guide.md).
 For the current implementation's strengths, limitations, and verified status,
@@ -24,7 +26,8 @@ Editor-integration suggestions (not required for any of the above) live in
 
 - Host: Neovim/Mason, just, mise, nvm, uv, direnv, and GitHub CLI.
 - Project runtimes: Node 24, Python 3.14, Rust 1.100, Bun 1.4, PostgreSQL 18.
-- Planned stacks: React/Django, Next.js/Node or Bun, React/Rust (Axum or Actix).
+- Planned stacks: React/Django, Next.js/Node or Bun, React/Rust (Axum or
+  Actix), Leptos (Axum or Actix).
 - One rootless Podman pod per project, managed only by Quadlet.
 - A single root Copier template with a stack choice (Phase 5).
 - Generated projects live in ignored `projects/`, each with its own repository.
@@ -72,7 +75,7 @@ The script resolves its symlink and can run from any directory.
 | `just check-images` | Verify runtime versions and keep-id ownership |
 | `just check-pgtest` | Verify and tear down the disposable Quadlet/PostgreSQL pod |
 | `devkit new`, `open`, `list`, `rm` | Scaffold/manage all three application stacks |
-| `just test-templates` | Render/check all seven template variants |
+| `just test-templates` | Render/check all nine template variants |
 | `just check-django <name> [confirmation flags]` | Live Phase 6 checkpoint; see React/Django docs |
 | `just check-next <four names>` | Live four-variant Phase 7 matrix |
 | `just complete-next <default> --confirm-hmr` | Verify private default CI and user-confirmed HMR before cleanup |
@@ -84,12 +87,14 @@ The script resolves its symlink and can run from any directory.
 | `just check-scaffold` | Live Phase 9 checkpoint: scaffold render, public GHCR images, green push CI |
 | `just push-images` | Manual GHCR push fallback; CI does this on push to main and weekly |
 | `just check-acceptance` | Live Phase 11 checkpoint: reboot re-check, three timed cold scaffolds, update drill |
+| `just check-leptos <axum> <actix>` | Phase 12 matrix, SQLx offline metadata, hydration and measured cargo-leptos reload |
+| `just complete-leptos <axum> --confirm-web-hmr --confirm-editor` | Verify signed/private Axum CI and user confirmations before Actix cleanup |
 
 Placeholders exit with an error rather than silently claiming success.
 
 ## Doctor and progress
 
-Doctor prints PASS/FAIL for implemented phases (0–11); all phases are now
+Doctor prints PASS/FAIL for implemented phases (0–12); all phases are now
 implemented, so nothing currently prints TODO.
 It exits 1 if an implemented gate fails, so an incomplete bootstrap is visible.
 It never installs tools, creates resources, deletes files, or initiates login.
@@ -143,6 +148,9 @@ checks fail with an explanation.
   re-check; plus, live, that every `demo-*`/`acc-*` project, local and on
   GitHub, is gone and the `delete_repo` scope has been dropped again. See
   [acceptance/cleanup](docs/acceptance.md).
+- **Phase 12:** both Leptos frameworks, SQLx migrations/offline metadata,
+  browser hydration, measured `cargo leptos watch` reload, private Axum CI,
+  user HMR/editor checks and Actix cleanup. See [Leptos](docs/leptos-rust.md).
 
 The revised Phase 0 gate explicitly accepts this post-bootstrap snapshot; it
 does not claim the PDF's original historical checks were performed. Baseline
@@ -161,7 +169,7 @@ docs/opencode.md     Global/project AGENTS.md conventions for opencode
 docs/acceptance.md   Phase 11 cold-scaffold timing, update drill, cleanup
 images/             Phase 3/9 container images (incl. the scaffold image)
 quadlet/            Phase 4 units and examples
-template/           Shared Copier files, all three applications and Quadlets
+template/           Shared Copier files, all four applications and Quadlets
 template/AGENTS.md.jinja  Per-generated-project conventions, not this repo's
 .github/workflows/  Phase 9 factory CI and GHCR image publishing
 tests/              Skeleton regression tests

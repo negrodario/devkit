@@ -124,7 +124,7 @@ devkit new react-rust skel-two --backend actix --no-github
 just check-skeletons skel skel-two
 ```
 
-The matrix renders all seven question variants (three stack families), validates
+The matrix renders all nine question variants (four stack families), validates
 answers including hidden runtime pins, conditional paths, justfile formatting,
 generic pre-commit checks, and Quadlet generation; it also exercises pretend
 mode without writing a project. Hidden pins are explicitly included in the

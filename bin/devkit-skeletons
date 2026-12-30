@@ -62,6 +62,9 @@ def render_matrix():
         *[
             ("react-rust", {"backend_framework": backend}) for backend in ("axum", "actix")
         ],
+        *[
+            ("leptos-rust", {"backend_framework": backend}) for backend in ("axum", "actix")
+        ],
     ]
     with tempfile.TemporaryDirectory(prefix="devkit-render-", dir="/tmp/opencode") as tmp:
         for index, (stack, options) in enumerate(variants):
@@ -76,10 +79,10 @@ def render_matrix():
                     raise ValueError(f"Missing hidden runtime pin: {key}")
             if not (path / ".env.example").is_file() or (path / ".env").exists():
                 raise ValueError("Copier must render only the environment example")
-            expected = "app" if stack == "next-node" else "backend"
+            expected = "app" if stack in ("next-node", "leptos-rust") else "backend"
             if not (path / expected).is_dir():
                 raise ValueError("Wrong stack-specific directory layout")
-            if (path / "frontend").exists() != (stack != "next-node"):
+            if (path / "frontend").exists() != (stack in ("react-django", "react-rust")):
                 raise ValueError("Wrong conditional frontend layout")
             if stack == "react-django":
                 for filename in (
@@ -116,7 +119,7 @@ def render_matrix():
                     runtime == "bun" and orm == "prisma"
                 ):
                     raise ValueError("Wrong Bun/Prisma bundling compatibility configuration")
-            else:
+            elif stack == "react-rust":
                 for filename in (
                     "rust-toolchain.toml", "backend/Cargo.toml", "backend/Cargo.lock",
                     "backend/src/main.rs", "backend/src/routes/health.rs",
@@ -126,6 +129,20 @@ def render_matrix():
                     if not (path / filename).is_file():
                         raise ValueError(f"Missing React/Rust application file: {filename}")
                 if not list((path / "backend/.sqlx").glob("query-*.json")):
+                    raise ValueError("Missing SQLx offline metadata")
+                if data["backend_framework"] != options["backend_framework"]:
+                    raise ValueError("Rust framework answer does not match input")
+            else:
+                for filename in (
+                    "rust-toolchain.toml", "app/Cargo.toml", "app/Cargo.lock",
+                    "app/src/main.rs", "app/src/app.rs", "app/src/lib.rs", "app/src/model.rs",
+                    "app/src/health_route.rs", "app/src/server/db.rs", "app/style/main.css",
+                ):
+                    if not (path / filename).is_file():
+                        raise ValueError(f"Missing Leptos application file: {filename}")
+                if (path / "frontend").exists() or (path / "backend").exists():
+                    raise ValueError("Leptos must not render the React backend/frontend layout")
+                if not list((path / "app/.sqlx").glob("query-*.json")):
                     raise ValueError("Missing SQLx offline metadata")
                 if data["backend_framework"] != options["backend_framework"]:
                     raise ValueError("Rust framework answer does not match input")

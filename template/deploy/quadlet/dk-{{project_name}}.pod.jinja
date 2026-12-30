@@ -4,10 +4,12 @@ Description={{ project_name }} development pod
 [Pod]
 PodName=dk-{{ project_name }}
 UserNS=keep-id
-{% if stack != 'next-node' -%}
+{% if stack in ['react-django', 'react-rust'] -%}
 PublishPort=127.0.0.1:{{ port_base }}:5173
 PublishPort=127.0.0.1:{{ port_base + 1 }}:8000
 {% elif stack == 'next-node' -%}
+PublishPort=127.0.0.1:{{ port_base }}:3000
+{% elif stack == 'leptos-rust' -%}
 PublishPort=127.0.0.1:{{ port_base }}:3000
 {% endif -%}
 PublishPort=127.0.0.1:{{ port_base + 2 }}:5432

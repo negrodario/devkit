@@ -91,7 +91,7 @@ class CliTests(unittest.TestCase):
     def test_doctor_discovers_phase_functions_instead_of_a_stale_phase_limit(self):
         script = """
 source "$1" help >/dev/null
-for phase in {0..11}; do
+for phase in {0..12}; do
     eval "phase_$phase() { DETAIL=stub; return 0; }"
 done
 if [[ "$2" == fail ]]; then
@@ -120,6 +120,9 @@ doctor
                 )
                 self.assertRegex(
                     result.stdout, r"(?m)^11  PASS  Acceptance \+ cleanup$"
+                )
+                self.assertRegex(
+                    result.stdout, r"(?m)^12  PASS  Template: leptos-rust$"
                 )
 
     def test_phase_10_requires_the_tracked_accurate_suggestion_docs(self):

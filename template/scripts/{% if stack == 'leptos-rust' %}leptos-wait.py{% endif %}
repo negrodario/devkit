@@ -1,0 +1,24 @@
+"""Wait for the Leptos SSR app's database-backed health endpoint."""
+
+from http.client import HTTPException
+import json
+import sys
+import time
+from urllib.request import urlopen
+
+
+def wait(port):
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(f"http://127.0.0.1:{int(port)}/health", timeout=2) as response:
+                if json.load(response) == {"status": "ok", "db": True}:
+                    return
+        except (OSError, HTTPException, ValueError):
+            pass
+        time.sleep(1)
+    raise SystemExit("Leptos app is not healthy; see just logs")
+
+
+if __name__ == "__main__":
+    wait(*sys.argv[1:])

@@ -7,12 +7,12 @@ project_name:
   validator: "{% if not (project_name | regex_search('^[a-z][a-z0-9-]{1,30}$')) %}Use 2–31 lowercase letters, digits or dashes, starting with a letter.{% endif %}"
 stack:
   type: str
-  choices: [react-django, next-node, react-rust]
+  choices: [react-django, next-node, react-rust, leptos-rust]
 backend_framework:
   type: str
   choices: [axum, actix]
   default: axum
-  when: "{{ stack == 'react-rust' }}"
+  when: "{{ stack in ['react-rust', 'leptos-rust'] }}"
 js_runtime:
   type: str
   choices: [node, bun]

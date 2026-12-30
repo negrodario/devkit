@@ -26,7 +26,7 @@ Usage: devkit <command>
   rm <name> [--volumes]
               Confirm before deleting a local project (never its GitHub repo)
 
-Doctor reports PASS, FAIL, or TODO for Phases 0–11.
+Doctor reports PASS, FAIL, or TODO for Phases 0–12.
 It exits 1 while any implemented gate fails; future TODO gates do not fail it.
 It does not install tools, trust configs, authenticate, or modify projects.
 EOF
@@ -266,6 +266,15 @@ phase_11() {
     DETAIL="$output"
 }
 
+phase_12() {
+    local output
+    if ! output="$(python3 "$ROOT/bin/devkit-leptos" verify 2>&1)"; then
+        fail "$output"
+        return 1
+    fi
+    DETAIL="$output"
+}
+
 doctor() {
     local phase status label failed=0
     local -a labels=(
@@ -281,6 +290,7 @@ doctor() {
         "Scaffold image, GHCR, CI"
         "Docs + editor integration"
         "Acceptance + cleanup"
+        "Template: leptos-rust"
     )
     printf 'Devkit %s — %s\n\n' "$VERSION" "$ROOT"
     for phase in "${!labels[@]}"; do

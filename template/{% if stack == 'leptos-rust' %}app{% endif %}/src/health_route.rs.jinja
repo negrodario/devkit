@@ -1,0 +1,30 @@
+//! A plain `/health` JSON route, independent of Leptos server functions, so
+//! monitoring and the devkit checkpoint can rely on the same stable contract
+//! used by the other stacks: `{"status":"ok","db":true}` or HTTP 503.
+use crate::server::db;
+{% if backend_framework == 'axum' -%}
+use axum::{Json, http::StatusCode};
+{% else -%}
+use actix_web::HttpResponse;
+{% endif -%}
+
+{% if backend_framework == 'axum' -%}
+pub async fn health() -> (StatusCode, Json<crate::model::Health>) {
+    let body = db::health(db::pool()).await;
+    let status = if body.db {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body))
+}
+{% else -%}
+pub async fn health() -> HttpResponse {
+    let body = db::health(db::pool()).await;
+    if body.db {
+        HttpResponse::Ok().json(body)
+    } else {
+        HttpResponse::ServiceUnavailable().json(body)
+    }
+}
+{% endif -%}

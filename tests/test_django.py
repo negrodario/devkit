@@ -160,7 +160,8 @@ class DjangoTests(unittest.TestCase):
 
     def test_readiness_retries_connection_resets(self):
         source = (
-            ROOT / "template/scripts/{% if stack != 'next-node' %}wait.py{% endif %}"
+            ROOT
+            / "template/scripts/{% if stack in ['react-django', 'react-rust'] %}wait.py{% endif %}"
         )
         wait = runpy.run_path(str(source))["wait"]
         response = unittest.mock.MagicMock()
