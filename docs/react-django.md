@@ -58,10 +58,20 @@ TypeScript stays at 5.9.3 to satisfy openapi-typescript's peer requirement.
   recorded the checkpoint; Phase 6 verification passes.
 - [x] Phase 5 checkpoint refreshed with `phase6-gate-nn` and `phase6-gate-rs`;
   user removed both projects and volumes, and cleanup verification passes.
-- [ ] Factory template changes reviewed, signed, committed, and pushed.
+- [x] Factory template changes reviewed, signed, committed, and pushed.
 
-The remaining handover is the factory commit/push. The procedures below document
-how to reproduce the completed demo checks; do not recreate its existing repo.
+### Refresh (2026-12-30)
+
+The `leptos-rust` template addition changed the shared `template/` fingerprint,
+invalidating this phase's evidence by design (see [scaffold.md](scaffold.md)).
+A fresh `demo-dj` was scaffolded, fully re-run (health, OpenAPI client, migrate,
+seven tests, lint, build, host-sync), signed, pushed to a new private
+`negrodario/demo-dj`, and its generated CI confirmed green; the user re-confirmed
+the page, Django autoreload, browser HMR, and Neovim basedpyright navigation.
+Phase 11's full acceptance checkpoint then deleted this `demo-dj` (local and
+GitHub) as part of its end-to-end cleanup gate, so Phase 6 now shows `FAIL`
+again until another checkpoint is needed — this is the expected resting state
+once the platform's full acceptance+cleanup cycle has run, not a regression.
 
 ## User handover
 

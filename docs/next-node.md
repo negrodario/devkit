@@ -1,8 +1,12 @@
 # Phase 7 — Next.js (Node/Bun × Drizzle/Prisma)
 
-**In progress:** see [the current handoff](phase7-handoff.md).
-The loopback-origin fix now has permanent origin and browser-hydration checks.
-User browser/HMR confirmation and the private default CI round-trip remain pending.
+**Implemented and checkpointed:** see [the original handoff](phase7-handoff.md)
+for design history. The loopback-origin fix has permanent origin and
+browser-hydration checks; user browser/HMR confirmation and the private
+default CI round-trip have passed — see the [Gate status](#gate-status)
+section and its refresh notes below. Phase 11's full acceptance/cleanup gate
+retires each checkpoint's demos afterward by design — `just check-next`
+reproduces this checkpoint on demand.
 
 The root Copier template now emits a complete `next-node` application in `app/`.
 The four combinations are independent projects with distinct ten-port blocks.
@@ -182,7 +186,21 @@ Local verification passed for all four variants:
 - [x] Completion recorded before user-confirmed deletion of all four local demos.
 - [x] User deleted the four disposable local demos and their volumes; read-only
   Phase 7 verification confirms all exact local resources are absent.
-- [ ] Factory signed commit/push.
+- [x] Factory signed commit/push.
+
+### Refresh (2026-12-30)
+
+The `leptos-rust` template addition invalidated this phase's evidence by
+design (see [scaffold.md](scaffold.md)). All four variants were rescaffolded
+(`demo-nn-node-drizzle`, `demo-nn-node-prisma`, `demo-nn-bun-drizzle`,
+`demo-nn-bun-prisma`), rerun through the full matrix including browser
+hydration, and the user re-confirmed Fast Refresh in all four. The default
+(`node`+`drizzle`) was signed and pushed to a new private
+`negrodario/demo-nn-node-drizzle` with green CI, then all four local demos
+were removed per the normal flow. Phase 11's full acceptance checkpoint later
+deleted that GitHub repo too during its end-to-end cleanup gate, so Phase 7
+now shows `FAIL` again until another checkpoint is needed — the expected
+resting state after a full acceptance+cleanup cycle.
 
 Changing shared template inputs invalidates older Phase 5/6 evidence by design.
 Refresh Phase 5 with two disposable Rust skeletons (both remain DB-only), and

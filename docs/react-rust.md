@@ -1,7 +1,10 @@
 # Phase 8 — React + Rust (Axum/Actix)
 
-**In progress.** Do not mark the gate complete until local matrix, user browser
-and editor checks, signed private Axum CI, Actix cleanup and factory push pass.
+**Implemented and checkpointed.** The local matrix, user browser/editor checks,
+signed private Axum CI, Actix cleanup and factory push have all passed; see the
+[Gate](#gate) section and its refresh notes below. Phase 11's full
+acceptance/cleanup gate retires each checkpoint's demo afterward by design —
+`just check-rust` reproduces this checkpoint on demand.
 
 ## Design
 
@@ -147,4 +150,18 @@ refreshed; stale evidence is not a newly observed application failure.
 - [x] Signed/private Axum repo, latest push CI green, verified by
   `just complete-rust demo-axum --confirm-web-hmr --confirm-editor`.
 - [x] Completion recorded, Actix local demo/data removed by user and verified.
-- [ ] Earlier gate receipts refreshed as needed; factory signed commit/push.
+- [x] Earlier gate receipts refreshed as needed; factory signed commit/push.
+
+### Refresh (2026-12-30)
+
+The `leptos-rust` template addition invalidated this phase's evidence by
+design (see [scaffold.md](scaffold.md)). Fresh `demo-axum`/`demo-actix`
+projects were re-run through the full matrix (migrations, typed-client
+generation, SQLx offline/online checks, DB-backed tests, lint/build, OpenAPI,
+measured bacon reload 1.761s); the user re-confirmed browser HMR and
+rust-analyzer import/SQL-macro resolution in both. `demo-axum` was signed and
+pushed to a new private `negrodario/demo-axum` with green CI; `demo-actix` was
+removed immediately afterward per the normal flow. Phase 11's full acceptance
+checkpoint later deleted `demo-axum` (local and GitHub) during its end-to-end
+cleanup gate, so Phase 8 now shows `FAIL` again until another checkpoint is
+needed — the expected resting state after a full acceptance+cleanup cycle.

@@ -1,7 +1,10 @@
 # Phase 12 — Leptos (Axum/Actix)
 
-**In progress.** Do not mark the gate complete until local matrix, user browser
-and editor checks, signed private Axum CI, Actix cleanup and factory push pass.
+**Implemented and checkpointed.** The local matrix, user browser/editor checks,
+signed private Axum CI, Actix cleanup and factory push have all passed; see the
+[Gate](#gate) section and its refresh note below. Phase 11's full
+acceptance/cleanup gate retires each checkpoint's demo afterward by design —
+`just check-leptos` reproduces this checkpoint on demand.
 
 ## Design
 
@@ -171,8 +174,17 @@ refreshed; stale evidence is not a newly observed application failure.
 - [x] Migrations, DB/error/HTTP tests, lint and build in both.
 - [x] SQLx offline compilation and online metadata consistency.
 - [x] Measured `cargo leptos watch` reload and source restored in both.
-- [ ] User browser hydration/HMR and host rust-analyzer confirmation.
-- [ ] Signed/private Axum repo, latest push CI green, verified by
+- [x] User browser hydration/HMR and host rust-analyzer confirmation.
+- [x] Signed/private Axum repo, latest push CI green, verified by
   `just complete-leptos demo-lep-axum --confirm-web-hmr --confirm-editor`.
-- [ ] Completion recorded, Actix local demo/data removed by user and verified.
-- [ ] Earlier gate receipts refreshed as needed; factory signed commit/push.
+- [x] Completion recorded, Actix local demo/data removed by user and verified.
+- [x] Earlier gate receipts refreshed as needed; factory signed commit/push.
+
+### Refresh (2026-12-30)
+
+`demo-lep-axum` was kept locally after the checkpoint above for later
+editor/acceptance checks, as planned. Phase 11's full acceptance checkpoint
+later deleted it (local and its private GitHub repo) during its end-to-end
+cleanup gate, so Phase 12 now shows `FAIL` again until another checkpoint is
+needed — the expected resting state after a full acceptance+cleanup cycle,
+matching the same pattern already documented for Phases 6–8.
